@@ -116,7 +116,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     feedBlocklist: (filePaths) => ipcRenderer.send("feed-blocklist", filePaths), // NOVO
     getBlocklistStats: () => ipcRenderer.invoke("get-blocklist-stats"), // NOVO
     checkBlocklistNumbers: (numbers) => ipcRenderer.invoke("check-blocklist-numbers", numbers), // NOVO
-    addNumbersToBlocklist: (numbers) => ipcRenderer.invoke("add-numbers-to-blocklist", numbers),
+    addNumbersToBlocklist: (numbers, operacao) => ipcRenderer.invoke("add-numbers-to-blocklist", numbers, operacao),
     refreshBlocklistCache: () => ipcRenderer.invoke("refresh-blocklist-cache"),
     splitLargeCsv: (args) => ipcRenderer.send("split-large-csv", args), // NOVO
 

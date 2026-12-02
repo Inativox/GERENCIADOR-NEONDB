@@ -157,7 +157,17 @@
                             <div class="cleaning-option-list">
                                 <label class="cleaning-option toggle-switch"><span>Remover telefones fixos<small>Números com 10 dígitos.</small></span><span class="switch"><input type="checkbox" id="removeLandlinesCheckbox"><span class="slider"></span></span></label>
                                 <label class="cleaning-option toggle-switch"><span>Ajustar telefones · obrigatório<small>Remove números sujos, preenche os primeiros fones e exclui linhas sem contato.</small></span><span class="switch"><input type="checkbox" id="autoAdjustPhonesCheckbox" checked disabled><span class="slider"></span></span></label>
-                                <label class="cleaning-option toggle-switch"><span>Verificar blocklist<small>Remove linhas com telefones bloqueados. Obrigatório, exceto para Davi.</small></span><span class="switch"><input type="checkbox" id="checkBlocklistCheckbox" checked disabled><span class="slider"></span></span></label>
+                                <label class="cleaning-option toggle-switch"><span>Verificar blocklist<small>Remove linhas com telefones bloqueados na operação escolhida abaixo. Obrigatório, exceto para Davi.</small></span><span class="switch"><input type="checkbox" id="checkBlocklistCheckbox" checked disabled><span class="slider"></span></span></label>
+                                <div id="cleaningBlocklistOperacaoField" class="keep-cnaes-field">
+                                    <label for="cleaningBlocklistOperacaoSelect">Operação da blocklist</label>
+                                    <select id="cleaningBlocklistOperacaoSelect">
+                                        <option value="c6">C6</option>
+                                        <option value="santander">Santander</option>
+                                        <option value="pagbank">PagBank</option>
+                                        <option value="mercadopago">Mercado Pago</option>
+                                    </select>
+                                    <small>Cada operação tem a sua blocklist: sai o que está bloqueado nela ou em todas.</small>
+                                </div>
                                 <label class="cleaning-option toggle-switch"><span>Verificar números inválidos<small>Consulta o filtro de números do banco.</small></span><span class="switch"><input type="checkbox" id="checkNumerosInvalidosCheckbox"><span class="slider"></span></span></label>
                                 <label class="cleaning-option toggle-switch"><span>Tirar números ruins da operação<small>Block da Fastway por operação: quem não atende ou cai na caixa postal. Sai só o número; a linha fica se tiver outro telefone.</small></span><span class="switch"><input type="checkbox" id="operationBlockCheckbox" aria-controls="operationBlockField"><span class="slider"></span></span></label>
                                 <div id="operationBlockField" class="keep-cnaes-field" hidden>
@@ -520,6 +530,15 @@
                             </div>
                         </div>
                         <div class="tool-group">
+                            <label for="blocklistOperacaoSelect">Operação dos bloqueios</label>
+                            <select id="blocklistOperacaoSelect">
+                                <option value="c6">C6</option>
+                                <option value="santander">Santander</option>
+                                <option value="pagbank">PagBank</option>
+                                <option value="mercadopago">Mercado Pago</option>
+                                <option value="todas">Todas as operações</option>
+                            </select>
+                            <small style="display:block;margin-bottom:8px;color:var(--text-muted)">Vale para adicionar manualmente e para alimentar por planilha.</small>
                             <h3>Adicionar Números Manualmente</h3>
                             <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px;">Cole um ou mais números de telefone (separados por vírgula, espaço ou linha) para adicioná-los diretamente à blocklist.</p>
                             <textarea id="manual-blocklist-input" class="large-textarea" rows="4" placeholder="Ex:&#10;21999998888&#10;11988887777, 31977776666&#10;85966665555"></textarea>

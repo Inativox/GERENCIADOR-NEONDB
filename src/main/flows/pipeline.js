@@ -437,7 +437,7 @@ async function runFlow({ flow, user, jobDir, connections = {}, rootFile, signal,
                         if (!variants.length) return new Set();
                         // Blocklist no BigQuery desde a 1.8.26; telefones inválidos seguem no banco do Gerenciador.
                         const values = providers.queryPhones ? await providers.queryPhones(kind, variants, signal)
-                            : kind === 'blocklist' ? [...(await require('../blocklistBq').findBlocked(blocklistClient(), variants, { signal })).keys()]
+                            : kind === 'blocklist' ? [...(await require('../blocklistBq').findBlocked(blocklistClient(), variants, { signal, operacao: flow.operation })).keys()]
                                 : await queryPhones(await poolFor('enrichment'), kind, variants);
                         return new Set(normalizedPhones(values));
                     };

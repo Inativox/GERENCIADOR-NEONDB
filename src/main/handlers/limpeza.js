@@ -272,7 +272,7 @@ async function processFile(fileObj, rootSet, options, event, crossList = createC
         //condicao nao verifica o checkBlockList se o toogle estiver desativado vai remover os blocklist de qualquer jeito. para corrigir isso devemos colocar (if (checkBlocklist && phonesInBatch.size > 0)) tornado a utilizacao do toggle sendo feito de forma correta. essa correcao foi adicionada por enzo.
         // Blocklist no BigQuery desde a 1.8.26 (o Neon segue só para telefones_invalidos).
         if (checkBlocklist && phonesInBatch.size > 0) {
-            const found = await blocklistBq.findBlocked(options.blocklistBq, Array.from(phonesInBatch));
+            const found = await blocklistBq.findBlocked(options.blocklistBq, Array.from(phonesInBatch), { operacao: options.blocklistOperacao });
             for (const telefone of found.keys()) blocked.add(normalizarTelefone(telefone).phone);
         }
 
@@ -376,6 +376,11 @@ function register() {
             if (args.isAutoRoot && rootSource === 'neon' && !state.pool) throw new Error('Conecte ao banco do Gerenciador para carregar a raiz do Banco de Dados.');
             if (args.checkNumerosInvalidos && !state.pool) throw new Error('Conecte ao banco do Gerenciador para usar o filtro de números inválidos.');
             if (args.checkBlocklist && !state.bqReceitaService?.configured?.()) throw new Error('Configure o acesso ao BigQuery (credencial em Fluxos) para usar a blocklist.');
+            // Blocklist por operação (02/12/2026): só sai o que bloqueia a operação desta lista.
+            if (args.checkBlocklist) {
+                args.blocklistOperacao = blocklistBq.operacaoValida(args.blocklistOperacao || 'c6', { permitirTodas: false });
+                log(`Blocklist da operação: ${blocklistBq.OPERACOES.find(item => item.id === args.blocklistOperacao).name} (mais os bloqueios de todas as operações).`);
+            }
             const operationBlock = args.removeOperationBlock ? blocklistBq.operationBlock(args.operationBlockId) : null;
             if (args.removeOperationBlock && !operationBlock) throw new Error('Escolha a operação da block de números ruins.');
             if (operationBlock && !state.bqReceitaService?.configured?.()) throw new Error('Configure o acesso ao BigQuery (credencial em Fluxos) para usar a block de números ruins.');

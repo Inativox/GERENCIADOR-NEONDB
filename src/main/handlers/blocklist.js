@@ -80,25 +80,28 @@ async function sendBlocklistUpdateEmail(totalNewPhones, finalTotalCount) {
 // #################################################################
 
 function register() {
-    ipcMain.handle("add-numbers-to-blocklist", async (_event, numbers) => {
+    ipcMain.handle("add-numbers-to-blocklist", async (_event, numbers, operacao = 'c6') => {
         if (!isAdmin() || !bqClient()) return { success: false, message: NO_ACCESS };
         if (!Array.isArray(numbers) || numbers.length === 0) return { success: false, message: "Nenhum número fornecido." };
         try {
-            const added = await withBq(bq => blocklistBq.addPhones(bq, numbers, { origem: 'gerenciador-manual' }));
-            logSystemAction(state.currentUser.username, 'Adicionar Manualmente à Blocklist', `${added} de ${numbers.length} números adicionados.`);
+            const op = blocklistBq.operacaoValida(operacao);
+            const added = await withBq(bq => blocklistBq.addPhones(bq, numbers, { origem: 'gerenciador-manual', operacao: op }));
+            logSystemAction(state.currentUser.username, 'Adicionar Manualmente à Blocklist', `${added} de ${numbers.length} números adicionados (operação ${op}).`);
             return { success: true, added, total: numbers.length };
         } catch (e) {
             return { success: false, message: e.message };
         }
     });
 
-    ipcMain.on("feed-blocklist", async (event, { filePaths, sendEmail }) => {
+    ipcMain.on("feed-blocklist", async (event, { filePaths, sendEmail, operacao = 'c6' }) => {
         if (!isAdmin() || !bqClient()) {
             event.sender.send("blocklist-log", "❌ " + NO_ACCESS);
             return;
         }
         const log = (msg) => event.sender.send("blocklist-log", msg);
-        log(`--- Iniciando Alimentação da Blocklist ---`);
+        let op;
+        try { op = blocklistBq.operacaoValida(operacao); } catch (e) { log(`❌ ${e.message}`); return; }
+        log(`--- Iniciando Alimentação da Blocklist (operação: ${blocklistBq.OPERACOES.find(item => item.id === op).name}) ---`);
         logSystemAction(state.currentUser.username, 'Alimentar Blocklist', `Iniciou alimentação com ${filePaths.length} arquivos.`);
 
         const DB_BATCH_SIZE = 50000;
@@ -107,7 +110,7 @@ function register() {
         const processChunk = async (phoneChunk) => {
             if (phoneChunk.size === 0) return;
             try {
-                const newCount = await withBq(bq => blocklistBq.addPhones(bq, Array.from(phoneChunk), { origem: 'gerenciador-feed' }));
+                const newCount = await withBq(bq => blocklistBq.addPhones(bq, Array.from(phoneChunk), { origem: 'gerenciador-feed', operacao: op }));
                 if (newCount > 0) {
                     log(`✅ Lote salvo. ${newCount} novos telefones adicionados à blocklist.`);
                     totalNewPhonesAdded += newCount;
@@ -219,9 +222,11 @@ function register() {
         }
 
         try {
-            const foundNumbersMap = await withBq(bq => blocklistBq.findBlocked(bq, numbers));
+            // Consulta mostra TODOS os bloqueios vigentes do número, com a operação de cada um.
+            const foundNumbersMap = await withBq(bq => blocklistBq.findBlockedDetail(bq, numbers));
             const notFoundNumbers = numbers.filter(num => !foundNumbersMap.has(num));
-            const foundData = Array.from(foundNumbersMap.entries()).map(([telefone, data]) => ({ telefone, data_adicao: data }));
+            const foundData = Array.from(foundNumbersMap.entries()).map(([telefone, bloqueios]) => ({
+                telefone, bloqueios, data_adicao: bloqueios[0]?.data_adicao || '' }));
 
             return {
                 success: true,

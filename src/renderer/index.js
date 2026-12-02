@@ -565,6 +565,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     //adiciona captura de numeros inválidos
     const checkNumerosInvalidosCheckbox = document.getElementById('checkNumerosInvalidosCheckbox'); //adicionado por Enzo
+    const cleaningBlocklistOperacaoSelect = document.getElementById('cleaningBlocklistOperacaoSelect');
     const operationBlockCheckbox = document.getElementById('operationBlockCheckbox');
     const operationBlockField = document.getElementById('operationBlockField');
     const operationBlockSelect = document.getElementById('operationBlockSelect');
@@ -664,6 +665,7 @@ document.addEventListener('DOMContentLoaded', () => {
             autoAdjust: true,
             removeLandlines: removeLandlinesCheckbox ? removeLandlinesCheckbox.checked : false, // NOVO: Adicionado verificação para evitar erro se o elemento não existir
             checkBlocklist: blocklistRequired || checkBlocklistCheckbox.checked,
+            blocklistOperacao: cleaningBlocklistOperacaoSelect.value,
             checkNumerosInvalidos: checkNumerosInvalidosCheckbox.checked, // adicionado por Enzo
             removeOperationBlock: operationBlockCheckbox.checked,
             operationBlockId: operationBlockSelect.value,
@@ -727,6 +729,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (Array.from(operationBlockSelect.options).some(option => option.value === String(settings.operationBlockId))) operationBlockSelect.value = String(settings.operationBlockId);
         setChecked(operationBlockCheckbox, settings.removeOperationBlock);
         if (typeof settings.checkBlocklist === 'boolean') preferredBlocklist = settings.checkBlocklist;
+        if (Array.from(cleaningBlocklistOperacaoSelect.options).some(option => option.value === String(settings.blocklistOperacao))) cleaningBlocklistOperacaoSelect.value = String(settings.blocklistOperacao);
         applyBlocklistPolicy();
         setChecked(fillLivre5Checkbox, settings.fillLivre5);
         setChecked(machineCnaesCheckbox, settings.machineCnaes);
@@ -852,6 +855,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 operationBlockId: Number(operationBlockSelect.value),
                 autoAdjust: true,
                 checkBlocklist: blocklistRequired || checkBlocklistCheckbox.checked,
+                blocklistOperacao: cleaningBlocklistOperacaoSelect.value,
                 fillLivre5: fillLivre5Checkbox.checked,
                 machineCnaes: machineCnaesCheckbox.checked,
                 keepCnaesText: keepCnaesCheckbox.checked ? keepCnaesInput.value : null
@@ -1299,10 +1303,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!files || files.length === 0) return appendBlocklistLog('Nenhum arquivo selecionado.');
             appendBlocklistLog(`Iniciando alimentação com ${files.length} arquivo(s).`);
             const sendEmail = document.getElementById('sendBlocklistEmailCheckbox').checked;
-            window.electronAPI.feedBlocklist({ filePaths: files, sendEmail }); // MODIFICADO: Envia o objeto com a opção de e-mail
+            const operacao = blocklistOperacaoSelect ? blocklistOperacaoSelect.value : 'c6';
+            window.electronAPI.feedBlocklist({ filePaths: files, sendEmail, operacao });
         });
     }
 
+    // Blocklist por operação (02/12/2026): a operação vale para adicionar manualmente e alimentar.
+    const blocklistOperacaoSelect = document.getElementById('blocklistOperacaoSelect');
     const manualBlocklistInput = document.getElementById('manual-blocklist-input');
     const addManualBlocklistBtn = document.getElementById('addManualBlocklistBtn');
     if (addManualBlocklistBtn) {
@@ -1313,7 +1320,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (numbers.length === 0) return appendBlocklistLog('⚠️ Nenhum número válido encontrado.');
             appendBlocklistLog(`Adicionando ${numbers.length} número(s) à blocklist...`);
             addManualBlocklistBtn.disabled = true;
-            const result = await window.electronAPI.addNumbersToBlocklist(numbers);
+            const result = await window.electronAPI.addNumbersToBlocklist(numbers, blocklistOperacaoSelect ? blocklistOperacaoSelect.value : 'c6');
             addManualBlocklistBtn.disabled = false;
             if (result.success) {
                 appendBlocklistLog(`✅ ${result.added} de ${result.total} número(s) adicionado(s) (duplicados ignorados).`);
@@ -1365,9 +1372,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 let resultHTML = '';
                 if (found.length > 0) {
                     // MODIFICADO: Agora itera sobre objetos e exibe a data de adição.
-                    const foundItems = found.map(item =>
-                        `<li>${item.telefone} <span style="color: var(--text-muted); font-size: 11px;">(Adicionado em: ${item.data_adicao})</span></li>`
-                    ).join('');
+                    const nomeOperacao = { c6: 'C6', santander: 'Santander', pagbank: 'PagBank', mercadopago: 'Mercado Pago', todas: 'Todas' };
+                    const foundItems = found.map(item => {
+                        const detalhe = (item.bloqueios || []).map(b => `${nomeOperacao[b.operacao] || b.operacao}${b.organizacaoId != null ? ` (org ${b.organizacaoId})` : ''}${b.validade ? ` até ${b.validade.split('-').reverse().join('/')}` : ''} · ${b.origem || 'sem origem'} · ${b.data_adicao}`).join('; ');
+                        return `<li>${item.telefone} <span style="color: var(--text-muted); font-size: 11px;">(${detalhe || `Adicionado em: ${item.data_adicao}`})</span></li>`;
+                    }).join('');
                     resultHTML += `<h4>Encontrados na Blocklist (${found.length}):</h4><ul class="result-list found">${foundItems}</ul>`;
                 }
                 if (notFound.length > 0) {

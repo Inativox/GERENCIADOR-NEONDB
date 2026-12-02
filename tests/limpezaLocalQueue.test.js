@@ -40,8 +40,10 @@ function fixture(t, query) {
         '../flows/pipeline': require('../src/main/flows/pipeline'),
         '../receitaSituacao': require('../src/main/receitaSituacao'),
         // Blocklist no BigQuery (1.8.26): a consulta passa por aqui, nunca pelo banco do Gerenciador.
-        '../blocklistBq': { async findBlocked(client, phones) {
+        '../blocklistBq': { ...(({ OPERACOES, operacaoValida }) => ({ OPERACOES, operacaoValida }))(require('../src/main/blocklistBq')),
+            async findBlocked(client, phones, { operacao } = {}) {
             assert.ok(client, 'cliente BQ ausente');
+            assert.equal(operacao, 'c6', 'sem operação escolhida a limpeza usa a blocklist do C6');
             bqLookups++;
             return new Map(phones.filter(phone => bloqueadosBq.has(phone)).map(phone => [phone, '27/10/2026 10:00:00']));
         } },

@@ -3,12 +3,36 @@
  * Blocklist no BigQuery (mbtech-bronze.blocklist.telefones), desde a 1.8.26.
  * Até a 1.8.25 a lista vivia na tabela `blocklist` do Neon. O hub e este app gravam aqui;
  * o hub ainda copia para o Neon, e de 15 em 15 min traz para cá o que uma versão antiga
- * do app gravar lá. Telefone é a chave: o MERGE só insere o que ainda não existe.
+ * do app gravar lá.
+ *
+ * Blocklist POR OPERAÇÃO (02/12/2026): cada operação tem a sua. A tabela ganhou `operacao`
+ * (c6, santander, pagbank, mercadopago ou todas; padrão c6), `organizacao_id` (bloqueio de uma
+ * organização do VoiceLab), `motivo` e `validade` (vencida não bloqueia). A chave passa a ser
+ * telefone + operacao + organizacao_id. O que o app grava vai na operação escolhida; a limpeza
+ * e os fluxos só tiram o que bloqueia a operação da lista (dela ou de todas).
  */
 const TABLE = '`mbtech-bronze.blocklist.telefones`';
 const LOOKUP_CHUNK = 50000;
 const INSERT_CHUNK = 50000;
 const MAX_BYTES_BILLED = '5000000000';
+const OPERACOES = Object.freeze([
+    Object.freeze({ id: 'c6', name: 'C6' }),
+    Object.freeze({ id: 'santander', name: 'Santander' }),
+    Object.freeze({ id: 'pagbank', name: 'PagBank' }),
+    Object.freeze({ id: 'mercadopago', name: 'Mercado Pago' }),
+    Object.freeze({ id: 'todas', name: 'Todas as operações' }),
+]);
+// Linha que vale para a operação @operacao: dela (qualquer organização) ou de todas; sem vencer.
+// Operação nula = linha antiga, que é da lista do C6.
+const FILTRO_OPERACAO = "COALESCE(operacao, 'c6') IN (@operacao, 'todas') AND (validade IS NULL OR validade >= CURRENT_DATE('America/Sao_Paulo'))";
+
+function operacaoValida(operacao, { permitirTodas = true } = {}) {
+    const id = String(operacao ?? '').trim().toLowerCase();
+    if (!OPERACOES.some(item => item.id === id) || (!permitirTodas && id === 'todas')) {
+        throw new Error('Escolha a operação da blocklist (C6, Santander, PagBank ou Mercado Pago).');
+    }
+    return id;
+}
 
 const strings = (name, values) => ({ name, parameterType: { type: 'ARRAY', arrayType: { type: 'STRING' } }, parameterValue: { arrayValues: values.map(value => ({ value: String(value) })) } });
 const scalar = (name, type, value) => ({ name, parameterType: { type }, parameterValue: { value: String(value) } });
@@ -32,25 +56,59 @@ function digits(values) {
     return [...new Set((values || []).map(value => String(value ?? '').replace(/\D/g, '')).filter(Boolean))];
 }
 
-/** Map telefone -> data de entrada (ISO) dos que estão na blocklist. */
-async function findBlocked(bq, phones, { signal } = {}) {
+/**
+ * Map telefone -> data de entrada dos que estão bloqueados PARA A OPERAÇÃO (dela ou de todas,
+ * sem vencer). A operação é obrigatória: limpeza e fluxos sempre sabem para quem é a lista.
+ */
+async function findBlocked(bq, phones, { signal, operacao } = {}) {
+    const op = operacaoValida(operacao, { permitirTodas: false });
     const list = digits(phones), found = new Map();
     for (let start = 0; start < list.length; start += LOOKUP_CHUNK) {
-        await run(bq, `SELECT telefone, FORMAT_TIMESTAMP('%d/%m/%Y %H:%M:%S', data_adicao, 'America/Sao_Paulo') AS data_adicao FROM ${TABLE} WHERE telefone IN UNNEST(@phones)`,
-            [strings('phones', list.slice(start, start + LOOKUP_CHUNK))], { signal, onPage: async rows => { for (const row of rows) found.set(row.telefone, row.data_adicao); } });
+        await run(bq, `SELECT telefone, FORMAT_TIMESTAMP('%d/%m/%Y %H:%M:%S', MIN(data_adicao), 'America/Sao_Paulo') AS data_adicao FROM ${TABLE}
+            WHERE telefone IN UNNEST(@phones) AND ${FILTRO_OPERACAO} GROUP BY telefone`,
+            [strings('phones', list.slice(start, start + LOOKUP_CHUNK)), scalar('operacao', 'STRING', op)],
+            { signal, onPage: async rows => { for (const row of rows) found.set(row.telefone, row.data_adicao); } });
     }
     return found;
 }
 
-/** Quantos telefones eram novos. Repetidos e já bloqueados não contam. */
-async function addPhones(bq, phones, { origem = 'gerenciador', signal } = {}) {
+/** Consulta da aba Blocklist: Map telefone -> bloqueios vigentes [{operacao, origem, data_adicao, validade}]. */
+async function findBlockedDetail(bq, phones, { signal } = {}) {
+    const list = digits(phones), found = new Map();
+    for (let start = 0; start < list.length; start += LOOKUP_CHUNK) {
+        await run(bq, `SELECT telefone, COALESCE(operacao, 'c6') AS operacao, origem, organizacao_id,
+                FORMAT_TIMESTAMP('%d/%m/%Y %H:%M:%S', data_adicao, 'America/Sao_Paulo') AS data_adicao,
+                CAST(validade AS STRING) AS validade
+            FROM ${TABLE}
+            WHERE telefone IN UNNEST(@phones)
+              AND (validade IS NULL OR validade >= CURRENT_DATE('America/Sao_Paulo'))`,
+        [strings('phones', list.slice(start, start + LOOKUP_CHUNK))], { signal, onPage: async rows => {
+            for (const row of rows) {
+                if (!found.has(row.telefone)) found.set(row.telefone, []);
+                found.get(row.telefone).push({ operacao: row.operacao, origem: row.origem || null,
+                    organizacaoId: row.organizacao_id == null ? null : Number(row.organizacao_id),
+                    data_adicao: row.data_adicao, validade: row.validade || null });
+            }
+        } });
+    }
+    return found;
+}
+
+/**
+ * Quantos telefones eram novos NA OPERAÇÃO (padrão C6). Repetidos e já bloqueados nela não
+ * contam; o mesmo número bloqueado em outra operação entra nesta também. Bloqueio permanente,
+ * valendo para a operação inteira (sem organização).
+ */
+async function addPhones(bq, phones, { origem = 'gerenciador', operacao = 'c6', signal } = {}) {
+    const op = operacaoValida(operacao);
     const list = digits(phones);
     let added = 0;
     for (let start = 0; start < list.length; start += INSERT_CHUNK) {
         const result = await run(bq, `MERGE ${TABLE} t
-            USING (SELECT DISTINCT p AS telefone FROM UNNEST(@phones) p) s ON t.telefone = s.telefone
-            WHEN NOT MATCHED THEN INSERT (telefone, data_adicao, origem) VALUES (s.telefone, CURRENT_TIMESTAMP(), @origem)`,
-        [strings('phones', list.slice(start, start + INSERT_CHUNK)), scalar('origem', 'STRING', origem)], { signal });
+            USING (SELECT DISTINCT p AS telefone FROM UNNEST(@phones) p) s
+               ON t.telefone = s.telefone AND COALESCE(t.operacao, 'c6') = @operacao AND t.organizacao_id IS NULL
+            WHEN NOT MATCHED THEN INSERT (telefone, data_adicao, origem, operacao) VALUES (s.telefone, CURRENT_TIMESTAMP(), @origem, @operacao)`,
+        [strings('phones', list.slice(start, start + INSERT_CHUNK)), scalar('origem', 'STRING', origem), scalar('operacao', 'STRING', op)], { signal });
         added += Number(result.dml || 0);
     }
     return added;
@@ -95,4 +153,4 @@ async function loadOperationBlock(bq, operacaoId, { signal } = {}) {
     return phones;
 }
 
-module.exports = { TABLE, LOOKUP_CHUNK, INSERT_CHUNK, OPERATION_BLOCKS, operationBlock, loadOperationBlock, findBlocked, addPhones, stats, digits };
+module.exports = { TABLE, LOOKUP_CHUNK, INSERT_CHUNK, OPERACOES, FILTRO_OPERACAO, operacaoValida, OPERATION_BLOCKS, operationBlock, loadOperationBlock, findBlocked, findBlockedDetail, addPhones, stats, digits };
