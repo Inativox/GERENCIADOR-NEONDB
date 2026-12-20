@@ -40,7 +40,7 @@ function friendly(stage, error) {
         cancelled.code = 'FLOW_CANCELLED';
         return cancelled;
     }
-    // An expired Google login keeps its message and code so the user can renew it and resume.
+    // Erros da Ponte de Dados (chave, acesso) chegam com a mensagem e o código para o usuário agir e retomar.
     if (['FLOW_VALIDATION', 'BQ_CREDENTIAL_INVALID'].includes(error.code)) return error;
     if (['ENOSPC', 'EDQUOT', 'FLOW_DISK_FULL'].includes(error.code)) {
         return Object.assign(new Error('Não há espaço disponível para continuar. Libere espaço no disco do cache ou da saída e retome do último lote confirmado.'), { code: 'FLOW_DISK_FULL' });

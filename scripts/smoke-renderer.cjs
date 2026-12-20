@@ -158,14 +158,9 @@ app.whenReady().then(async () => {
     await evaluate(`(() => { const select = document.getElementById('autoRootSource'); select.value = 'bq'; select.dispatchEvent(new Event('change')); })()`);
     assert.equal(savedUiSettings.autoRootSource, 'bq');
     assert.equal(savedUiSettings.autoRootOperation, 'santander');
-    window.webContents.send('flow-bq-auth-update', { owner: 'Davi', state: 'renewing', message: 'Login Google sintético em andamento.' });
-    await waitFor(`document.getElementById('localBqLoginBtn').disabled`);
-    await evaluate(`document.getElementById('startCleaningBtn').click()`);
-    await delay(30);
-    assert.equal(localStartCount, 0);
-    window.webContents.send('flow-bq-auth-update', { owner: 'Davi', state: 'ready', message: 'Login verificado.' });
-    await waitFor(`!document.getElementById('localBqLoginBtn').disabled`);
-    assert.equal(await evaluate(`document.getElementById('localBqStatus').textContent`), 'Acesso Google pronto. Você pode iniciar a limpeza local.');
+    // Desde a 1.8.34 não há login Google: a chave da Ponte é cadastrada em Fluxos e aqui só se testa.
+    assert.equal(await evaluate(`['localBqLoginBtn', 'localBqImportBtn'].some(id => document.getElementById(id))`), false);
+    assert.equal(await evaluate(`document.getElementById('localBqStatus').textContent`), 'Usa a chave da Ponte de Dados cadastrada em Fluxos (Acessos às fontes).');
     await evaluate(`document.getElementById('autoRootBtn').click()`);
     await delay(30);
     assert.equal(await evaluate(`document.getElementById('cadence-mode-flag').hidden`), false);

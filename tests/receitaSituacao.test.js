@@ -13,28 +13,18 @@ const MEI_RECEITA = {
     '12345678000190': { razao_social: 'Empresa fictícia', situacao_cadastral_cod: '02', opcao_mei: ' s ' },
     '11222333000181': { razao_social: 'Empresa fictícia', situacao_cadastral_cod: '02', opcao_mei: null },
 };
-// BigQuery falso: a Receita em memória e a sessão com a tabela temporária da lista, página a página.
+// Ponte falsa: a consulta receita_situacao devolve cada CNPJ da parte, na ordem da parte, com idx da própria parte.
 function bqFixture(receita = RECEITA, { pageRows = 50000, fail = async () => {}, reorder = rows => rows } = {}) {
-    const calls = [], aborted = [], sessions = new Map();
-    const value = (params, name) => params.find(param => param.name === name)?.parameterValue;
-    return { calls, aborted, sessions, async queryPages({ query, params = [], onPage = async () => {}, session, createSession, maxBytesBilled, signal }) {
-        calls.push({ query, params, session, createSession, maxBytesBilled });
-        if (signal?.aborted) throw new Error('Consulta BQ cancelada.');
-        await fail(query);
-        const pages = async rows => {
-            for (let start = 0; start < rows.length; start += pageRows) { if (signal?.aborted) throw new Error('Consulta BQ cancelada.'); await onPage(rows.slice(start, start + pageRows)); }
-            return { rows: rows.length };
-        };
-        if (createSession) { const id = `sessao-${sessions.size + 1}`; sessions.set(id, []); return { rows: 0, session: id }; }
-        if (query.startsWith('INSERT INTO lista')) {
-            const base = Number(value(params, 'base').value);
-            value(params, 'cnpjs').arrayValues.forEach((item, offset) => sessions.get(session).push({ idx: String(base + offset), cnpj: item.value }));
-            return { rows: 0 };
-        }
-        if (query.includes('FROM lista l LEFT JOIN')) return pages(reorder(sessions.get(session).map(row => ({ ...row, encontrado: receita[row.cnpj] ? 'true' : 'false', ...(receita[row.cnpj] || {}) }))));
-        if (query.includes('IN UNNEST(@cnpjs)')) return pages(value(params, 'cnpjs').arrayValues.map(item => item.value).filter(cnpj => receita[cnpj]).map(cnpj => ({ cnpj, ...receita[cnpj] })));
-        throw new Error(`Consulta inesperada: ${query}`);
-    }, async abortSession(session) { aborted.push(session); } };
+    const calls = [], aborted = [];
+    return { calls, aborted, async queryPages({ consulta, parametros = {}, onPage = async () => {}, signal }) {
+        calls.push({ consulta, parametros });
+        if (signal?.aborted) throw new Error('Consulta cancelada.');
+        await fail(consulta);
+        if (consulta !== 'receita_situacao') throw new Error(`Consulta inesperada: ${consulta}`);
+        const rows = reorder(parametros.cnpjs.map((cnpj, idx) => ({ idx: String(idx), cnpj, encontrado: receita[cnpj] ? 'true' : 'false', ...(receita[cnpj] || {}) })));
+        for (let start = 0; start < rows.length; start += pageRows) { if (signal?.aborted) throw new Error('Consulta cancelada.'); await onPage(rows.slice(start, start + pageRows)); }
+        return { rows: rows.length };
+    } };
 }
 const MEI_LIST = 'CNPJ;Nome\n12ABC34501DE35;Não MEI\n12345678000190;MEI\n11222333000181;Sem opção\n11444777000161;Fora da base\n12345678901;CPF';
 async function listFile(t, content = MEI_LIST) {
@@ -55,15 +45,12 @@ test('single lookup sends only valid documents as a parameter, reads the Receita
     const bq = bqFixture(), results = await lookup(bq, ['12.abc.345/01de-35', '12ABC34501DE35', '12345678901']);
     assert.equal(results.size, 1); assert.equal(results.get('12ABC34501DE35').situacao_cadastral, 'Baixada');
     assert.equal(results.get('12ABC34501DE35').situacao_motivo, 'Encerramento');
-    assert.deepEqual(bq.calls[0].params[0].parameterValue.arrayValues, [{ value: '12ABC34501DE35' }]);
-    assert.match(bq.calls[0].query, /FROM `mbtech-bronze\.receita\.empresas` e WHERE e\.cnpj IN UNNEST\(@cnpjs\)$/);
-    assert.doesNotMatch(bq.calls[0].query, /12ABC34501DE35/);
-    assert.equal(bq.calls[0].maxBytesBilled, '40000000000'); assert.equal(bq.calls[0].session, undefined);
+    assert.deepEqual(bq.calls[0], { consulta: 'receita_situacao', parametros: { cnpjs: ['12ABC34501DE35'] } });
 });
-test('BigQuery failures become messages of this screen, and an expired login is flagged for renewal', async () => {
+test('Ponte failures become messages of this screen; its own messages are shown as they come', async () => {
     const failing = code => bqFixture(RECEITA, { fail: async () => { throw Object.assign(new Error('synthetic detail'), code ? { code } : {}); } });
-    await assert.rejects(lookup(failing('BQ_AUTH_REQUIRED'), ['12ABC34501DE35']), error => error.code === 'RECEITA_SITUACAO' && error.authRequired === true && /login Google/.test(error.message));
-    await assert.rejects(lookup(failing('FLOW_VALIDATION'), ['12ABC34501DE35']), /não tem acesso à Receita no BigQuery/);
+    await assert.rejects(lookup(failing('BQ_CREDENTIAL_INVALID'), ['12ABC34501DE35']), error => error.code === 'RECEITA_SITUACAO' && error.message === 'synthetic detail');
+    await assert.rejects(lookup(failing('FLOW_VALIDATION'), ['12ABC34501DE35']), error => error.code === 'RECEITA_SITUACAO' && error.message === 'synthetic detail');
     await assert.rejects(lookup(failing('BQ_BYTES_LIMIT'), ['12ABC34501DE35']), /limite de custo/);
     await assert.rejects(lookup(failing(), ['12ABC34501DE35']), error => /Não foi possível consultar a Receita no BigQuery/.test(error.message) && !/synthetic/.test(error.message));
 });
@@ -78,23 +65,18 @@ test('CSV annotation retains all original rows, flags missing/invalid CNPJ, esca
     assert.equal(sheet.rowCount, 5); assert.equal(sheet.getCell('A2').value, '12ABC34501DE35'); assert.equal(sheet.getCell('B2').value, "'=1+1");
     assert.equal(sheet.getCell('C2').value, 'Anterior'); assert.equal(sheet.getCell('E1').value, 'RECEITA_SITUACAO_2'); assert.equal(sheet.getCell('E2').value, 'Baixada');
     assert.equal(sheet.getCell('I3').value, 'Não encontrado na base'); assert.equal(sheet.getCell('I4').value, 'Documento inválido');
-    assert.deepEqual(bq.sessions.get('sessao-1').map(row => row.cnpj), ['12ABC34501DE35', '12345678000190', '12ABC34501DE35']);
-    assert.deepEqual(bq.aborted, ['sessao-1']);
+    assert.deepEqual(bq.calls.flatMap(call => call.parametros.cnpjs), ['12ABC34501DE35', '12345678000190', '12ABC34501DE35']);
 });
-test('a list goes up to the session in parts of the batch and comes back from one query, in list order', async t => {
+test('a list goes to the Ponte in parts of the batch and comes back in list order', async t => {
     const { file } = await listFile(t, 'CNPJ;Nome\n' + ['12ABC34501DE35', '12345678901', '12345678000190', '11222333000181', '12ABC34501DE35'].map((cnpj, index) => `${cnpj};Linha ${index + 1}`).join('\n'));
     const bq = bqFixture(MEI_RECEITA, { pageRows: 2 }), stages = [], progress = [];
     const result = await annotateFile({ filename: file, bq, batchSize: 2, onStage: message => stages.push(message), onProgress: counts => progress.push(counts.processed) });
     assert.deepEqual([result.processed, result.found, result.notFound, result.invalid], [5, 4, 0, 1]);
     assert.deepEqual(await names(result.output), ['Linha 1', 'Linha 2', 'Linha 3', 'Linha 4', 'Linha 5']);
-    const inserts = bq.calls.filter(call => call.query.startsWith('INSERT INTO lista'));
-    assert.deepEqual(inserts.map(call => [call.params[0].parameterValue.value, call.params[1].parameterValue.arrayValues.length]), [['0', 2], ['2', 2]]);
-    assert.equal(bq.calls.filter(call => call.query.includes('LEFT JOIN')).length, 1);
-    assert.deepEqual(bq.calls.map(call => Boolean(call.createSession)), [true, false, false, false]);
-    assert.ok(bq.calls.slice(1).every(call => call.session === 'sessao-1')); assert.ok(bq.calls.every(call => call.maxBytesBilled === '40000000000'));
+    assert.deepEqual(bq.calls.map(call => call.parametros.cnpjs.length), [2, 2]);
+    assert.ok(bq.calls.every(call => call.consulta === 'receita_situacao'));
     assert.deepEqual(progress, [3, 5]);
     assert.deepEqual(stages, ['Enviando a lista ao BigQuery: 2 CNPJs.', 'Enviando a lista ao BigQuery: 4 CNPJs.', 'Cruzando a lista com a Receita no BigQuery.']);
-    assert.deepEqual(bq.aborted, ['sessao-1']);
 });
 test('a list without valid CNPJs is written without opening a BigQuery session', async t => {
     const { file } = await listFile(t, 'CNPJ;Nome\n12345678901;CPF\nabc;Texto');
@@ -106,13 +88,13 @@ test('results out of list order stop the lookup, remove the outputs and close th
     const { dir, file } = await listFile(t);
     const bq = bqFixture(MEI_RECEITA, { reorder: rows => [...rows].reverse() });
     await assert.rejects(annotateFile({ filename: file, bq, csv: true }), /A lista mudou durante a consulta/);
-    assert.deepEqual(await fs.readdir(dir), ['lista.csv']); assert.deepEqual(bq.aborted, ['sessao-1']);
+    assert.deepEqual(await fs.readdir(dir), ['lista.csv']);
 });
-test('an expired login while sending the list leaves no output, closes the session and is flagged for renewal', async t => {
+test('a revoked key during the lookup leaves no output and shows the Ponte message', async t => {
     const { dir, file } = await listFile(t);
-    const bq = bqFixture(MEI_RECEITA, { fail: async query => { if (query.startsWith('INSERT')) throw Object.assign(new Error('expired'), { code: 'BQ_AUTH_REQUIRED' }); } });
-    await assert.rejects(annotateFile({ filename: file, bq }), error => error.authRequired === true && error.code === 'RECEITA_SITUACAO');
-    assert.deepEqual(await fs.readdir(dir), ['lista.csv']); assert.deepEqual(bq.aborted, ['sessao-1']);
+    const bq = bqFixture(MEI_RECEITA, { fail: async () => { throw Object.assign(new Error('Chave revogada.'), { code: 'BQ_CREDENTIAL_INVALID' }); } });
+    await assert.rejects(annotateFile({ filename: file, bq }), error => error.message === 'Chave revogada.' && error.code === 'RECEITA_SITUACAO');
+    assert.deepEqual(await fs.readdir(dir), ['lista.csv']);
 });
 test('XLSX annotation preserves leading zeroes and cancellation/header failure removes unfinished outputs', async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'receita-situacao-')); t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -130,7 +112,7 @@ test('cancel after a completed page deletes the unfinished XLSX and preserves th
     await fs.writeFile(filename, text); const controller = new AbortController(), bq = bqFixture(RECEITA, { pageRows: 1000 });
     await assert.rejects(annotateFile({ filename, bq, signal: controller.signal, onProgress: () => controller.abort() }), /cancelada/);
     assert.deepEqual(await fs.readdir(dir), ['source.csv']); assert.equal(await fs.readFile(filename, 'utf8'), text);
-    assert.deepEqual(bq.aborted, ['sessao-1']);
+   
 });
 test('remove MEI drops only CNPJs marked as MEI in the Receita and counts them apart from the totals', async t => {
     const { file } = await listFile(t);

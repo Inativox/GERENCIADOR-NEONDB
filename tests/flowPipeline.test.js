@@ -571,12 +571,12 @@ test('Receita source bq reads BigQuery without opening the Receita pool; neon ke
     assert.equal(neonResult.counts.generated, 1);
 });
 
-test('expired Google login during BigQuery generation keeps its code and friendly message', async t => {
+test('a revoked Ponte key during BigQuery generation keeps its code and message', async t => {
     const jobDir = await setup(t);
     const config = flow(); config.generation.source = 'bq';
     const fake = providers([]); delete fake.iterateReceita;
-    fake.iterateReceitaBq = async function* () { throw Object.assign(new Error('Seu login Google precisa ser renovado. Entre pelo navegador e depois retome a execução.'), { code: 'BQ_AUTH_REQUIRED' }); };
-    await assert.rejects(runFlow({ flow: config, user: { username: 'Operador' }, jobDir, providers: fake }), { code: 'BQ_AUTH_REQUIRED', message: /login Google/ });
+    fake.iterateReceitaBq = async function* () { throw Object.assign(new Error('A chave da Ponte de Dados não vale mais. Cadastre a chave nova em Fluxos, Acessos às fontes.'), { code: 'BQ_CREDENTIAL_INVALID' }); };
+    await assert.rejects(runFlow({ flow: config, user: { username: 'Operador' }, jobDir, providers: fake }), { code: 'BQ_CREDENTIAL_INVALID', message: /Ponte de Dados/ });
 });
 test('generation from BigQuery asks only for the Receita fields the layout and cleaning use', async t => {
     const { generationFields } = require('../src/main/flows/pipeline');

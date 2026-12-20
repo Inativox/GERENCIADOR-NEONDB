@@ -11,7 +11,7 @@ function fixture(t, environment = {}) {
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const handlers = new Map(), events = new Map(), settings = new Map(), pools = [], dialogPaths = [];
     const sender = { send() {} }, state = { currentUser: { username: 'Davi', role: 'admin' }, mainWindow: { webContents: sender } };
-    let options, cleaning = false, bqError = null, renewals = 0;
+    let options, cleaning = false, bqError = null, token = null; const clients = [];
     let loadOptions = async () => ({ options: [{ value: 'SP', label: 'SP' }], hasMore: false });
     const manager = { bootstrap: () => ({ user: state.currentUser, flows: [], jobs: [] }), isBusy: () => false,
         save: input => input, delete() {}, start: input => ({ id: 'synthetic', input }), resume: id => ({ id }), cancel() {}, cancelActive() {}, output: () => { throw new Error('Arquivo não pertence'); } };
@@ -23,13 +23,14 @@ function fixture(t, environment = {}) {
         '../flows/manager': { createFlowManager: value => { options = value; return manager; } },
         '../flows/receita': { getReceitaMetadata: async pool => { assert.ok(pool.config.connectionString); return {}; } },
         '../flows/receitaOptions': { createReceitaOptions: () => ({ load: input => loadOptions(input), close: async () => {} }) },
-        '../flows/bqAuth': { ...actual('../flows/bqAuth'), loginModeFor: () => 'gcloud', createBqLogin: options => actual('../flows/bqAuth').createBqLogin({ ...options, runner: async () => { renewals++; bqError = null; } }) },
-        '../flows/bq': { ...actual('../flows/bq'), existingCredentials: () => null, createBqClient: () => ({ test: async () => { if (bqError) throw bqError; return { success: true }; }, loadRoot: async () => { if (bqError) throw bqError; return { documents: [], info: { source: 'bq' } }; } }) } };
+        // Chave da Ponte guardada em memória; o cliente falso responde ao teste e à raiz.
+        '../ponteAcesso': { createPonteAcesso: () => ({ token: () => token, configured: () => Boolean(token), validate: value => { if (!/^mbf_\w{20,}$/.test(String(value || '').trim())) throw Object.assign(new Error('Cole a chave da Ponte de Dados inteira. Ela começa com mbf_.'), { code: 'FLOW_VALIDATION' }); return value.trim(); }, save: value => { token = value.trim(); } }) },
+        '../flows/ponte': { createPonteClient: options => { clients.push(options); return { test: async () => { if (bqError) throw bqError; return { success: true, message: 'Acesso à Ponte de Dados verificado.' }; }, loadRoot: async () => { if (bqError) throw bqError; return { documents: [], info: { source: 'bq' } }; } }; } } };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), { require: name => Object.hasOwn(mocks, name) ? mocks[name] : actual(name), module, exports: module.exports, process: { platform: process.platform, env: { RECEITA_DATABASE_URL: 'postgresql://synthetic/environment', ...environment } }, Buffer }, { filename });
     module.exports.register();
     return { directory, handlers, settings, pools, sender, state, dialogPaths, exported: module.exports, options: () => options,
         invoke: (name, value, from = sender) => handlers.get(name)({ sender: from }, value), setCleaning: value => { cleaning = value; },
-        failBq: code => { bqError = Object.assign(new Error('Acesso BQ precisa ser verificado.'), { code }); }, renewals: () => renewals,
+        failBq: code => { bqError = code ? Object.assign(new Error('Acesso BQ precisa ser verificado.'), { code }) : null; }, clients, token: () => token, setToken: value => { token = value; },
         setOptionsLoader: loader => { loadOptions = loader; } };
 }
 test('every flow IPC rejects unauthorized role and foreign renderer before action', async t => {
@@ -44,8 +45,7 @@ test('native folder selection gates start and manual cleaning excludes flow star
     assert.equal((await f.invoke('flows-start', { flowId: 'x', outputDirectory: f.directory })).success, true);
     f.setCleaning(true); assert.equal((await f.invoke('flows-start', { flowId: 'x', outputDirectory: f.directory })).success, false);
     assert.equal((await f.invoke('flows-resume', 'job')).success, false);
-    assert.equal((await f.invoke('flows-configure-bq')).success, false);
-    assert.equal((await f.invoke('flows-renew-bq')).success, false);
+    assert.equal((await f.invoke('flows-configure-bq', { token: 'mbf_' + 'a'.repeat(48) })).success, false);
     assert.equal((await f.invoke('flows-open-output', { jobId: 'x', path: 'else' })).success, false);
 });
 
@@ -72,7 +72,7 @@ test('Receita access validates before saving, replaces environment fallback and 
 
 test('flows use the Neon login connection before environment defaults while Receita stays separate', async t => {
     const f = fixture(t, { DATABASE_URL: 'postgresql://synthetic/environment-neon' });
-    f.settings.set('db_connection_string', 'postgresql://synthetic/login-neon');
+    f.settings.set('db_connection_string', 'postgresql://synthetic/login-neon'); f.setToken('mbf_' + 'e'.repeat(48));
     const flow = { enrichment: { enabled: true }, cleaning: { blocklist: true, enabled: true, invalidPhones: true } };
     assert.equal(f.options().resolveConnections(flow).enrichment, 'postgresql://synthetic/login-neon');
     assert.equal(f.options().resolveConnections(flow).receita, 'postgresql://synthetic/environment');
@@ -109,40 +109,35 @@ test('XLSX root streams first sheet only and keeps CNPJ text intact', async t =>
     const second = workbook.addWorksheet('Other'); second.addRow(['Name']); await workbook.xlsx.writeFile(file);
     assert.deepEqual(Array.from((await f.exported.readRootFile(file)).documents), ['04252011000110']);
 });
-test('only authentication expiry auto-opens renewal, preference persists and manual renewal works', async t => {
+test('the Ponte key is checked on the hub before it is saved and never comes back to the screen', async t => {
     const f = fixture(t);
-    f.failBq('BQ_FORBIDDEN');
-    assert.equal((await f.invoke('flows-test-bq')).code, 'BQ_FORBIDDEN');
-    assert.equal(f.renewals(), 0);
-    assert.equal((await f.invoke('flows-bq-auto-login', { enabled: 'true' })).success, false);
-    await f.invoke('flows-bq-auto-login', { enabled: false });
-    assert.equal((await f.invoke('flows-bootstrap')).access.bqAutoLogin, false);
-    f.failBq('BQ_AUTH_REQUIRED'); await f.invoke('flows-test-bq');
-    assert.equal(f.renewals(), 0);
-    await f.invoke('flows-bq-auto-login', { enabled: true });
-    const expired = await f.invoke('flows-test-bq');
-    assert.equal(expired.success, false); assert.equal(expired.code, 'BQ_AUTH_REQUIRED');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.renewals(), 1);
-    assert.equal((await f.invoke('flows-bootstrap')).access.bqAuth.state, 'ready');
-    assert.equal((await f.invoke('flows-renew-bq')).success, true);
-    assert.equal(f.renewals(), 2);
+    const TOKEN = 'mbf_' + 'b'.repeat(48);
+    assert.match((await f.invoke('flows-configure-bq', { token: 'abc' })).message, /começa com mbf_/);
+    f.failBq('BQ_CREDENTIAL_INVALID');
+    const refused = await f.invoke('flows-configure-bq', { token: TOKEN });
+    assert.equal(refused.success, false); assert.equal(refused.code, 'BQ_CREDENTIAL_INVALID'); assert.equal(f.token(), null);
+    f.failBq(null);
+    const saved = await f.invoke('flows-configure-bq', { token: TOKEN });
+    assert.equal(saved.success, true); assert.equal(f.token(), TOKEN); assert.equal(f.clients.at(-1).token, TOKEN);
+    const bootstrap = await f.invoke('flows-bootstrap');
+    assert.equal(bootstrap.access.bqConfigured, true); assert.ok(!JSON.stringify(bootstrap).includes(TOKEN));
+    assert.equal((await f.invoke('flows-test-bq')).success, true);
+    assert.equal(f.handlers.has('flows-renew-bq'), false); assert.equal(f.handlers.has('flows-bq-auto-login'), false);
 });
-test('cancelled root lookup never launches a new Google login', async t => {
-    const f = fixture(t);
-    f.failBq('BQ_AUTH_REQUIRED');
-    const controller = new AbortController(); controller.abort();
-    await assert.rejects(f.options().resolveRoot({ pipelines: [90], cleaning: { enabled: true, rootSource: 'bq' } }, { signal: controller.signal }), error => error.code === 'BQ_AUTH_REQUIRED');
-    assert.equal(f.renewals(), 0);
+test('the root from BigQuery goes through the Ponte client with the saved key', async t => {
+    const f = fixture(t); f.setToken('mbf_' + 'c'.repeat(48));
+    assert.equal((await f.options().resolveRoot({ pipelines: [90], cleaning: { enabled: true, rootSource: 'bq' } }, {})).info.source, 'bq');
+    assert.equal(f.clients.at(-1).token, 'mbf_' + 'c'.repeat(48));
 });
 
-test('BigQuery Receita source needs no Receita database and hands the worker only the local credential path', async t => {
+test('BigQuery Receita source needs no Receita database and hands the worker only the Ponte key', async t => {
     const f = fixture(t, { RECEITA_DATABASE_URL: '', BQ_PROJECT: 'synthetic-project' });
     f.settings.set('db_connection_string', 'postgresql://synthetic/login-neon');
-    f.settings.set('flow_bq_key_file', 'C:/private/flow-bq-access.json');
     const flow = { generation: { source: 'bq' }, enrichment: { enabled: true }, cleaning: { blocklist: true, enabled: true } };
+    assert.throws(() => f.options().resolveConnections(flow), /chave da Ponte de Dados/);
+    f.setToken('mbf_' + 'd'.repeat(48));
     const connections = f.options().resolveConnections(flow);
-    assert.deepEqual(JSON.parse(JSON.stringify(connections)), { enrichment: 'postgresql://synthetic/login-neon', bq: { keyFile: 'C:/private/flow-bq-access.json', project: 'synthetic-project' } });
+    assert.deepEqual(JSON.parse(JSON.stringify(connections)), { enrichment: 'postgresql://synthetic/login-neon', bq: { token: 'mbf_' + 'd'.repeat(48) } });
     assert.throws(() => f.options().resolveConnections({ ...flow, generation: { source: 'neon' } }), /base da Receita/);
     f.settings.delete('db_connection_string');
     assert.throws(() => f.options().resolveConnections(flow), /enriquecimento/);

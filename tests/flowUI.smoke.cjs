@@ -40,7 +40,7 @@ app.whenReady().then(async () => {
     const preload = path.join(taskDir, 'preload.cjs');
     await fs.writeFile(preload, `
 const {contextBridge} = require('electron');
-let username='Outro', role='admin', flows=[], jobs=[], callbacks=[], authCallbacks=[], calls=[], access={receitaConfigured:true,bqConfigured:true,bqLoginMode:'gcloud',bqAutoLogin:true};
+let username='Outro', role='admin', flows=[], jobs=[], callbacks=[], authCallbacks=[], calls=[], access={receitaConfigured:true,bqConfigured:true};
 let receitaJob=null, receitaCallbacks=[];
 let mailingQueue={running:false,items:[]}, mailingCallbacks=[];
 const mailingServices=[{id:63,group:'Santander',label:'Santander',name:'SANTANDER'},{id:139,group:'MP',label:'213 - MP',name:'213 - MP'}];
@@ -76,15 +76,11 @@ flowsCancel:async id=>{calls.push(['cancel',id]);jobs=jobs.map(job=>({...job,sta
 flowsResume:async id=>{calls.push(['resume',id]);jobs=jobs.map(job=>({...job,status:'running'}));return {success:true,job:jobs[0]};},
 flowsOpenOutput:async value=>{calls.push(['open',value]);return {success:true};},
 flowsConfigureReceita:async value=>{calls.push(['receita',value]);access.receitaConfigured=true;return {success:true};},
-flowsConfigureBq:async()=>{calls.push(['bq']);return {success:true};},
+flowsConfigureBq:async token=>{calls.push(['bq',token]);return {success:true};},
 flowsTestBq:async()=>{calls.push(['bq-test']);return {success:true};},
-flowsRenewBq:async()=>{calls.push(['bq-login']);access.bqAuth={owner:username,state:'ready',message:'Login Google renovado.'};return {success:true};},
-flowsBqAutoLogin:async enabled=>{calls.push(['bq-auto-login',enabled]);access.bqAutoLogin=enabled;return {success:true};},
-onFlowBqAuthUpdate:callback=>{authCallbacks.push(callback);return ()=>{authCallbacks=authCallbacks.filter(item=>item!==callback);};},
 onFlowUpdate:callback=>{callbacks.push(callback);return ()=>{callbacks=callbacks.filter(item=>item!==callback);};},
 selectFile:async()=>['C:/synthetic/root.xlsx'],
 inspect:()=>({calls,flows,jobs,formats}),
-emitAuth:update=>{access.bqAuth=update;authCallbacks.forEach(callback=>callback(update));},
 setUser:user=>{username=user;},
 emit:job=>{jobs=[job,...jobs.filter(item=>item.id!==job.id)];callbacks.forEach(callback=>callback(job));}
 }; contextBridge.exposeInMainWorld('electronAPI',api);`);
@@ -249,23 +245,12 @@ emit:job=>{jobs=[job,...jobs.filter(item=>item.id!==job.id)];callbacks.forEach(c
     assert.equal(await evaluate(`document.querySelector('.flow-history').textContent.includes('NÃO EXPOR')`), false);
     await click('Fluxos');
     await evaluate(`document.querySelector('.flow-access').open=true`);
-    assert.equal(await evaluate(`document.querySelectorAll('.flow-access input[type=password]').length`), 0);
     assert.equal(await evaluate(`document.querySelector('.flow-access').textContent.includes('tela de login')`), true);
-    await click('Importar chave BQ');
-    await waitFor(`window.electronAPI.inspect().calls.some(item=>item[0]==='bq')`);
-    await click('Testar BQ');
+    await evaluate(`(() => { const input = Array.from(document.querySelectorAll('.flow-access input[type=password]')).at(-1); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(input, 'mbf_sintetica'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click('Salvar chave');
+    await waitFor(`window.electronAPI.inspect().calls.some(item=>item[0]==='bq' && item[1]==='mbf_sintetica')`);
+    await click('Testar acesso');
     await waitFor(`window.electronAPI.inspect().calls.some(item=>item[0]==='bq-test')`);
-    await click('Renovar login Google');
-    await waitFor(`window.electronAPI.inspect().calls.some(item=>item[0]==='bq-login') && document.querySelector('.flows-app').getAttribute('aria-busy')==='false'`);
-    await checkbox('Abrir login Google automaticamente quando expirar');
-    await waitFor(`window.electronAPI.inspect().calls.some(item=>item[0]==='bq-auto-login' && item[1]===false) && document.querySelector('.flows-app').getAttribute('aria-busy')==='false'`);
-    await evaluate(`window.electronAPI.emitAuth({owner:'Outro',state:'renewing',message:'Entre na conta no navegador.'})`);
-    await waitFor(`document.querySelector('.flows-app').textContent.includes('Entre na conta no navegador.')`);
-    assert.equal(await evaluate(`Array.from(document.querySelectorAll('.flow-access button')).find(item=>item.textContent==='Aguardando login…').disabled`), true);
-    await evaluate(`window.electronAPI.emitAuth({owner:'Alguém',state:'ready',message:'NÃO EXPOR AUTH'})`);
-    await delay(30);
-    assert.equal(await evaluate(`document.querySelector('.flows-app').textContent.includes('NÃO EXPOR AUTH')`), false);
-    await evaluate(`window.electronAPI.emitAuth({owner:'Outro',state:'ready',message:'Login validado.'})`);
     await click('Excluir');
     await click('Excluir fluxo');
     await waitFor(`window.electronAPI.inspect().flows.length===1`);

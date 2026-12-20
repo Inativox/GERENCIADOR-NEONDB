@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Blocklist única (mbtech-bronze.blocklist.telefones), pela Ponte de Dados do hub desde a 1.8.34.
+ * Blocklist única (tabela telefones do dataset blocklist no BigQuery), pela Ponte de Dados do hub desde a 1.8.34.
  * A consulta lê a cópia local do hub, atualizada de hora em hora e na hora quando alguém bloqueia;
  * gravar vai direto ao BigQuery pelo hub. O app não guarda credencial do Google.
  *
