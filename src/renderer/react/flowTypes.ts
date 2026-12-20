@@ -42,12 +42,11 @@ export interface LayoutField { id: string; label: string }
 export interface LayoutPreview { headers: string[]; values: string[] }
 export interface LayoutPreviewInput { layout: CustomLayout; operation: Operation; includeSituacao: boolean; fillCpf: boolean; fillLivre5: boolean }
 export interface FlowOperation { id: Operation; name?: string; nome?: string; label?: string; pipelines?: number[] }
-export interface BqAuthStatus { owner?: string; state: 'idle' | 'renewing' | 'ready' | 'failed'; message: string }
 export interface FlowBootstrap {
     success: boolean; message?: string; user?: { username: string; role: string }; presets?: Flow[]; flows?: Flow[];
     cacheDirectory?: string;
     jobs?: FlowJob[]; formats?: FlowFormat[]; layoutFields?: LayoutField[]; operations?: FlowOperation[]; defaults?: Partial<Flow>;
-    access?: { receitaConfigured: boolean; neonConfigured?: boolean; fastwayConfigured?: boolean; apiConfigured?: boolean; bqConfigured: boolean; bqLoginMode?: string; bqAutoLogin?: boolean; bqAuth?: BqAuthStatus }; limits?: { maxRows: number };
+    access?: { receitaConfigured: boolean; neonConfigured?: boolean; fastwayConfigured?: boolean; apiConfigured?: boolean; bqConfigured: boolean }; limits?: { maxRows: number };
 }
 export interface FlowResult { success: boolean; message?: string; flow?: Flow; job?: FlowJob }
 export interface ReceitaOption { value: string; label: string }
@@ -70,11 +69,8 @@ export interface FlowAPI {
     flowsResume(input: { jobId: string; retryUncertainUpload?: boolean }): Promise<FlowResult>;
     flowsOpenOutput(input: { jobId: string; path: string }): Promise<FlowResult>;
     flowsConfigureReceita(input: { connectionString: string }): Promise<FlowResult>;
-    flowsConfigureBq(): Promise<FlowResult>;
+    flowsConfigureBq(token: string): Promise<FlowResult>;
     flowsTestBq(): Promise<FlowResult>;
-    flowsRenewBq(): Promise<FlowResult>;
-    flowsBqAutoLogin(enabled: boolean): Promise<FlowResult>;
-    onFlowBqAuthUpdate(callback: (status: BqAuthStatus) => void): () => void;
     onFlowUpdate(callback: (job: FlowJob) => void): () => void;
     selectFile(options: { title: string; multi: boolean }): Promise<string[] | null>;
 }

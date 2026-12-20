@@ -22,28 +22,19 @@ function byCnpj(metadata) {
     const arrayType = metadata.types?.[metadata.fields.cnpj] === 'character' ? 'bpchar' : 'text';
     return `${quote(metadata.fields.cnpj)} = ANY($1::${arrayType}[])`;
 }
-// A Receita do BigQuery é agrupada por CNPJ: a consulta lê só os blocos dos CNPJs pedidos
-// (~80 KB por CNPJ, 4 GB a cada 50 mil) e nunca mais que a tabela inteira (~30 GB).
-const EMPRESAS = '`mbtech-bronze.receita.empresas`';
 const BATCH_SIZE = 50000;
-const MAX_BYTES_BILLED = '40000000000';
 const FIELDS = ['razao_social', 'situacao_cadastral_cod', 'situacao_cadastral', 'situacao_cadastral_data', 'situacao_motivo', 'ultima_atualizacao', 'opcao_mei'];
-const SELECTION = FIELDS.map(field => `JSON_VALUE(e.payload, '$.${field}') AS ${field}`).join(', ');
-const strings = (name, values) => ({ name, parameterType: { type: 'ARRAY', arrayType: { type: 'STRING' } }, parameterValue: { arrayValues: values.map(value => ({ value })) } });
-const integer = (name, value) => ({ name, parameterType: { type: 'INT64' }, parameterValue: { value: String(value) } });
 function situation(row) {
     const code = String(row.situacao_cadastral_cod || '').padStart(2, '0');
     return { ...Object.fromEntries(FIELDS.map(field => [field, row[field] ?? null])), cnpj: row.cnpj, situacao_cadastral_cod: code, situacao_cadastral: row.situacao_cadastral || SITUACOES[code] || 'Não informada' };
 }
-// Falhas do BigQuery viram mensagens desta tela. O login vencido fica marcado para o app renovar.
+// Falhas da Ponte de Dados viram mensagens desta tela; as dela já dizem o que fazer.
 async function fromBq(run, signal) {
     try { return await run(); }
     catch (cause) {
         cancelled(signal);
         if (cause.code === 'RECEITA_SITUACAO') throw cause;
-        if (cause.code === 'BQ_AUTH_REQUIRED') throw Object.assign(error('Seu login Google precisa ser renovado. Entre de novo pela tela de Fluxos e repita a consulta.'), { authRequired: true });
-        if (cause.code === 'BQ_CREDENTIAL_INVALID') throw error('A credencial do BigQuery precisa ser substituída em Fluxos, Acessos às fontes.');
-        if (['FLOW_VALIDATION', 'BQ_FORBIDDEN'].includes(cause.code)) throw error('Sua conta Google não tem acesso à Receita no BigQuery. Peça acesso ao dataset receita.');
+        if (['BQ_CREDENTIAL_INVALID', 'FLOW_VALIDATION'].includes(cause.code)) throw error(cause.message);
         if (cause.code === 'BQ_BYTES_LIMIT') throw error('A consulta passou do limite de custo do BigQuery e foi interrompida.');
         throw error('Não foi possível consultar a Receita no BigQuery. Confira a conexão e tente novamente.');
     }
@@ -53,32 +44,31 @@ async function lookup(bq, values, { signal } = {}) {
     if (values.length > 1000) throw error('Consulte até 1.000 CNPJs por vez.');
     if (!documents.length) return new Map();
     const rows = [];
-    await fromBq(() => bq.queryPages({ query: `SELECT e.cnpj, ${SELECTION} FROM ${EMPRESAS} e WHERE e.cnpj IN UNNEST(@cnpjs)`, params: [strings('cnpjs', documents)], signal,
-        pageSize: BATCH_SIZE, maxBytesBilled: MAX_BYTES_BILLED, onPage: async page => { rows.push(...page); } }), signal);
+    await fromBq(() => bq.queryPages({ consulta: 'receita_situacao', parametros: { cnpjs: documents }, signal,
+        pageSize: BATCH_SIZE, onPage: async page => { rows.push(...page.filter(row => String(row.encontrado) === 'true')); } }), signal);
     return new Map(rows.map(row => [row.cnpj, situation(row)]));
 }
-// A lista sobe em partes para uma tabela temporária da sessão e volta numa só consulta, na
-// ordem dela: a Receita é lida uma vez por lista, qualquer que seja o tamanho.
-function listSession(bq, signal, batchSize) {
-    let session = null, sent = 0;
-    const run = (query, params, options = {}) => fromBq(() => bq.queryPages({ query, params, signal, pageSize: batchSize, maxBytesBilled: MAX_BYTES_BILLED, session, ...options }), signal);
+// A lista vai em partes de até 50 mil CNPJs; cada parte volta numa consulta, na ordem dela, e o
+// índice continua de onde a parte anterior parou. A Receita é lida por CNPJ (agrupada por cnpj).
+function listSession(bq, signal) {
+    const parts = []; let sent = 0;
     return {
         get sent() { return sent; },
-        async send(cnpjs) {
-            if (!session) {
-                ({ session } = await run('CREATE TEMP TABLE lista (idx INT64, cnpj STRING)', [], { createSession: true }));
-                if (!session) throw error('O BigQuery não abriu a sessão da consulta. Tente novamente.');
-            }
-            await run('INSERT INTO lista SELECT @base + posicao, cnpj FROM UNNEST(@cnpjs) AS cnpj WITH OFFSET posicao', [integer('base', sent), strings('cnpjs', cnpjs)]);
-            sent += cnpjs.length;
-        },
-        // Um erro de quem grava as páginas sai como está, não como falha do BigQuery.
+        async send(cnpjs) { parts.push(cnpjs); sent += cnpjs.length; },
+        // Um erro de quem grava as páginas sai como está, não como falha da consulta.
         async read(onPage) {
-            let failure;
-            try { await run(`SELECT l.idx, l.cnpj, e.cnpj IS NOT NULL AS encontrado, ${SELECTION} FROM lista l LEFT JOIN ${EMPRESAS} e ON e.cnpj = l.cnpj ORDER BY l.idx`, [], { onPage: async page => { try { await onPage(page); } catch (cause) { failure = cause; throw cause; } } }); }
-            catch (cause) { throw failure || cause; }
+            let failure, base = 0;
+            for (const cnpjs of parts) {
+                const offset = base;
+                try {
+                    await fromBq(() => bq.queryPages({ consulta: 'receita_situacao', parametros: { cnpjs }, signal, pageSize: BATCH_SIZE, onPage: async page => {
+                        try { await onPage(page.map(row => ({ ...row, idx: String(Number(row.idx) + offset) }))); } catch (cause) { failure = cause; throw cause; }
+                    } }), signal);
+                } catch (cause) { throw failure || cause; }
+                base += cnpjs.length;
+            }
         },
-        async close() { if (session) await bq.abortSession(session); },
+        async close() {},
     };
 }
 // CNAE principal de cada CNPJ, para o "Manter só estes CNAEs" da Limpeza Local. Lotes de 1.000 pela chave primária.
@@ -217,7 +207,7 @@ async function annotateFile({ filename, outputDirectory, bq, signal, keep, remov
     // processed/found/notFound/invalid medem a lista inteira, antes dos filtros; removed é o
     // que o filtro de situação tirou da saída e mei, o que o "Remover MEI" tirou depois dele.
     const counts = { processed: 0, found: 0, notFound: 0, invalid: 0, removed: 0, mei: 0 };
-    const list = listSession(bq, signal, batchSize), changed = () => error('A lista mudou durante a consulta. Consulte de novo.');
+    const list = listSession(bq, signal), changed = () => error('A lista mudou durante a consulta. Consulte de novo.');
     let outputs, rows;
     try {
         const header = await sendList(filename, list, { signal, batchSize, onStage });

@@ -111,9 +111,9 @@
                                 <label for="autoRootOperation">Pipeline
                                     <select id="autoRootOperation"><option value="c6">C6 — Abertura</option></select>
                                 </label>
-                                <p class="local-root-hint">Remove empresas que já passaram pelo pipeline escolhido, usando o histórico disponível no Bitrix. A blocklist usa o BigQuery; os filtros de telefone usam o Banco de Dados.</p>
-                                <div class="local-bq-actions"><button id="localBqLoginBtn" type="button">Entrar no Google</button><button id="localBqImportBtn" type="button">Importar chave BQ</button><button id="localBqTestBtn" type="button">Testar acesso</button></div>
-                                <p id="localBqStatus" class="local-root-hint" role="status">Usa o acesso Google já configurado nesta máquina.</p>
+                                <p class="local-root-hint">Remove empresas que já passaram pelo pipeline escolhido, usando o histórico disponível no Bitrix. A blocklist e a raiz vêm pela Ponte de Dados do hub; os filtros de telefone usam o Banco de Dados.</p>
+                                <div class="local-bq-actions"><button id="localBqTestBtn" type="button">Testar acesso</button></div>
+                                <p id="localBqStatus" class="local-root-hint" role="status">Usa a chave da Ponte de Dados cadastrada em Fluxos (Acessos às fontes).</p>
                             </div>
                         </div>
                         <span id="cadence-mode-flag" class="cadence-flag" role="status">Modo cadência</span>

@@ -537,7 +537,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const autoRootBqOptions = document.getElementById('autoRootBqOptions');
     const localBqStatus = document.getElementById('localBqStatus');
     let localBqBusy = false;
-    let localBqRenewing = false;
     const feedRootBtn = document.getElementById('feedRootBtn');
     const addCleanFileBtn = document.getElementById('addCleanFileBtn');
     const startCleaningBtn = document.getElementById('startCleaningBtn');
@@ -605,31 +604,21 @@ document.addEventListener('DOMContentLoaded', () => {
         updateRootModeIndicator();
     }).catch(error => { localBqStatus.textContent = error.message; });
     function updateLocalBqButtons() {
-        document.querySelectorAll('.local-bq-actions button').forEach(button => { button.disabled = localCleaningBusy || localBqBusy || localBqRenewing; });
+        document.querySelectorAll('.local-bq-actions button').forEach(button => { button.disabled = localCleaningBusy || localBqBusy; });
     }
     async function localBqAction(action) {
-        if (localCleaningBusy || localBqBusy || localBqRenewing) return;
+        if (localCleaningBusy || localBqBusy) return;
         localBqBusy = true; updateLocalBqButtons();
-        localBqStatus.textContent = 'Verificando acesso Google…';
+        localBqStatus.textContent = 'Verificando a Ponte de Dados…';
         try {
             const result = await action();
-            const message = result.cancelled ? 'Importação cancelada.' : result.message || (result.success ? 'Acesso Google pronto.' : 'Não foi possível verificar o acesso.');
-            if (!localBqRenewing) localBqStatus.textContent = message;
+            const message = result.message || (result.success ? 'Acesso à Ponte de Dados verificado.' : 'Não foi possível verificar o acesso.');
+            localBqStatus.textContent = message;
             if (!result.success && !result.cancelled) appendLog(message);
-        } catch { localBqStatus.textContent = 'Não foi possível verificar o acesso Google. Tente novamente.'; }
+        } catch { localBqStatus.textContent = 'Não foi possível verificar a Ponte de Dados. Tente novamente.'; }
         finally { localBqBusy = false; updateLocalBqButtons(); }
     }
-    document.getElementById('localBqLoginBtn').addEventListener('click', () => localBqAction(async () => {
-        const result = await window.electronAPI.flowsRenewBq();
-        return result.success ? { ...result, message: 'Acesso Google pronto. Você pode iniciar a limpeza local.' } : result;
-    }));
-    document.getElementById('localBqImportBtn').addEventListener('click', () => localBqAction(() => window.electronAPI.flowsConfigureBq()));
     document.getElementById('localBqTestBtn').addEventListener('click', () => localBqAction(() => window.electronAPI.flowsTestBq()));
-    window.electronAPI.onFlowBqAuthUpdate(update => {
-        localBqStatus.textContent = update.state === 'ready' ? 'Acesso Google pronto. Você pode iniciar a limpeza local.' : update.message;
-        localBqRenewing = update.state === 'renewing';
-        updateLocalBqButtons();
-    });
     const localControlStates = new Map();
     const cleaningButtonMarkup = startCleaningBtn.innerHTML;
     function setLocalCleaningBusy(busy) {
@@ -830,7 +819,7 @@ document.addEventListener('DOMContentLoaded', () => {
         startCleaningBtn.addEventListener('click', () => {
             if (localCleaningBusy) return;
             const isAutoRoot = autoRootBtn.dataset.on === 'true';
-            if (isAutoRoot && autoRootSource.value === 'bq' && (localBqBusy || localBqRenewing)) return appendLog('Conclua o acesso Google antes de iniciar a limpeza.');
+            if (isAutoRoot && autoRootSource.value === 'bq' && localBqBusy) return appendLog('Aguarde o teste da Ponte de Dados antes de iniciar a limpeza.');
 
             // MODIFICADO: A verificação de raiz não é mais um erro bloqueante.
             if (!isAutoRoot && !rootFile) {
@@ -2352,7 +2341,7 @@ document.addEventListener('DOMContentLoaded', () => {
             notes: [
                 'No Auto Raiz da Limpeza Local, escolha Banco de Dados ou BigQuery. No BQ, selecione C6, Santander, PagBank ou Mercado Pago.',
                 'A raiz BigQuery usa o histórico disponível do pipeline escolhido e é carregada uma vez para todo o lote, antes de alterar as planilhas.',
-                'Fonte e pipeline ficam salvos nas preferências. Login Google, importação da chave BQ e teste de acesso estão na própria aba.',
+                'Fonte e pipeline ficam salvos nas preferências. A chave da Ponte de Dados é cadastrada em Fluxos; o teste de acesso fica na própria aba.',
                 'Falha de acesso ou raiz BQ vazia interrompem o lote preservando os arquivos originais. Os controles ficam bloqueados durante a limpeza.',
                 'O cruzamento com a raiz BQ preserva zeros iniciais e CNPJ alfanumérico. Blocklist e filtros de telefone continuam usando o Banco de Dados.'
             ]
@@ -2434,7 +2423,7 @@ document.addEventListener('DOMContentLoaded', () => {
             notes: [
                 'Geração de listas pela base da Receita, com filtros em multiseleção e limite opcional de empresas.',
                 'Fluxos salvos por operação: geração, enriquecimento, raiz histórica, limpeza e exportação, com histórico e retomada.',
-                'Raiz por histórico Bitrix no BigQuery, com opção de renovar o login Google pelo aplicativo.',
+                'Raiz por histórico Bitrix no BigQuery, lida pela Ponte de Dados do hub.',
                 'Layouts personalizáveis e exportação XLSX com CSV adicional opcional.',
                 'Consulta independente da situação cadastral da Receita para CNPJ avulso ou listas XLSX/CSV.',
                 'Preservação de CNPJs alfanuméricos na geração e nos arquivos exportados.',

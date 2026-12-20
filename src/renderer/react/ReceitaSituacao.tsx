@@ -54,7 +54,7 @@ export function ReceitaSituacao({ aside }: { aside?: ReactNode }) {
     };
     return <div className="flows-app receita-situacao-app" aria-busy={busy}>
         <header className="flows-heading"><div><h1>Situação Receita</h1><p>Consulte CNPJs ou uma lista própria na Receita do BigQuery, sem depender de um fluxo de geração.</p></div>{aside}</header>
-        {!configured && <p role="status" className="flow-notice">Entre com sua conta Google na tela de Fluxos (Acessos às fontes). O mesmo acesso ao BigQuery será usado nesta consulta.</p>}
+        {!configured && <p role="status" className="flow-notice">Cadastre a chave da Ponte de Dados na tela de Fluxos (Acessos às fontes). A Receita é consultada pelo hub.</p>}
         {message && <p role="alert" className="flow-notice flow-notice--error">{message}</p>}
         <QuickLookup cnpj={cnpj} result={result} consulted={consulted} disabled={blocked} ready={configured && Boolean(cnpj.trim())}
             onChange={value => { setCnpj(value); setConsulted(false); }} onSubmit={() => void action(() => api.receitaSituacaoOne(cnpj), response => { setResult(response.result || null); setConsulted(true); })} />

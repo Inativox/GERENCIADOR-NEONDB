@@ -24,9 +24,8 @@ function apiRequest(action, type = 'api-request') {
 }
 runFlow({ ...workerData, cachePolicy: { compressed: true, prune: true }, processingPolicy: { batchSize: 100000 }, signal: controller.signal,
     providers: { iterateReceitaBq(args) {
-        // Workers cannot share the main-process client; this one reads the same local credential.
-        const { createBqClient } = require('../flows/bq');
-        const bq = createBqClient({ keyFile: workerData.connections?.bq?.keyFile || null, project: workerData.connections?.bq?.project || 'mbtech-bronze' });
+        // Workers cannot share the main-process client; the main process hands over the Ponte key.
+        const bq = require('../flows/ponte').createPonteClient({ token: workerData.connections?.bq?.token || null });
         return require('../flows/receitaBq').iterateReceitaBq({ ...args, bq });
     }, async acquireApi() {
         const session = await apiRequest('acquire');
@@ -43,5 +42,5 @@ runFlow({ ...workerData, cachePolicy: { compressed: true, prune: true }, process
     onUpdate: data => parentPort.postMessage({ type: 'update', data }) })
     .then(data => parentPort.postMessage({ type: 'result', data }))
     .catch(error => parentPort.postMessage({ type: 'error', message: error.message,
-        code: ['FLOW_CANCELLED', 'FLOW_DISK_FULL', 'FLOW_VALIDATION', 'BQ_AUTH_REQUIRED', 'BQ_CREDENTIAL_INVALID'].includes(error.code) ? error.code : 'FLOW_FAILED' }))
+        code: ['FLOW_CANCELLED', 'FLOW_DISK_FULL', 'FLOW_VALIDATION', 'BQ_CREDENTIAL_INVALID'].includes(error.code) ? error.code : 'FLOW_FAILED' }))
     .finally(() => parentPort.close());

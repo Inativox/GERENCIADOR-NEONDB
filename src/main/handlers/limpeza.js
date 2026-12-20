@@ -375,7 +375,7 @@ function register() {
             args.autoRootSource = rootSource;
             if (args.isAutoRoot && rootSource === 'neon' && !state.pool) throw new Error('Conecte ao banco do Gerenciador para carregar a raiz do Banco de Dados.');
             if (args.checkNumerosInvalidos && !state.pool) throw new Error('Conecte ao banco do Gerenciador para usar o filtro de números inválidos.');
-            if (args.checkBlocklist && !state.bqReceitaService?.configured?.()) throw new Error('Configure o acesso ao BigQuery (credencial em Fluxos) para usar a blocklist.');
+            if (args.checkBlocklist && !state.bqReceitaService?.configured?.()) throw new Error('Cadastre a chave da Ponte de Dados em Fluxos (Acessos às fontes) para usar a blocklist.');
             // Blocklist por operação (02/12/2026): só sai o que bloqueia a operação desta lista.
             if (args.checkBlocklist) {
                 args.blocklistOperacao = blocklistBq.operacaoValida(args.blocklistOperacao || 'c6', { permitirTodas: false });
@@ -383,7 +383,7 @@ function register() {
             }
             const operationBlock = args.removeOperationBlock ? blocklistBq.operationBlock(args.operationBlockId) : null;
             if (args.removeOperationBlock && !operationBlock) throw new Error('Escolha a operação da block de números ruins.');
-            if (operationBlock && !state.bqReceitaService?.configured?.()) throw new Error('Configure o acesso ao BigQuery (credencial em Fluxos) para usar a block de números ruins.');
+            if (operationBlock && !state.bqReceitaService?.configured?.()) throw new Error('Cadastre a chave da Ponte de Dados em Fluxos (Acessos às fontes) para usar a block de números ruins.');
             const cleaningDate = new Intl.DateTimeFormat('pt-BR', {
                 timeZone: 'America/Sao_Paulo'
             }).format(new Date());

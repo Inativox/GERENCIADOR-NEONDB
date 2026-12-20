@@ -11,9 +11,9 @@ function register() {
     const store = new (require('../settingsWriteRetry')(Store))(), files = new Map(), latest = new Map();
     let active = null;
     const connection = () => store.get('receita_connection_string') || process.env.RECEITA_DATABASE_URL;
-    // Situação Receita reads the Receita in BigQuery, with the Google access of the Fluxos screen.
+    // Situação Receita lê a Receita pela Ponte de Dados, com a chave cadastrada na tela de Fluxos.
     const bqConfigured = () => state.bqReceitaService?.configured() === true;
-    const requireBq = () => { if (!bqConfigured()) throw Object.assign(new Error('Entre com sua conta Google na tela de Fluxos (Acessos às fontes) para consultar a Receita no BigQuery.'), { code: 'RECEITA_SITUACAO' }); };
+    const requireBq = () => { if (!bqConfigured()) throw Object.assign(new Error('Cadastre a chave da Ponte de Dados na tela de Fluxos (Acessos às fontes) para consultar a Receita.'), { code: 'RECEITA_SITUACAO' }); };
     // O "Manter só estes CNAEs" da Limpeza Local confere o CNAE principal pela mesma conexão de leitura.
     state.receitaCnaeService = {
         configured: () => Boolean(connection()),
@@ -32,7 +32,6 @@ function register() {
             if (state.currentUser?.username !== owner || state.currentUser?.role !== 'admin') return { success: false, message: 'A sessão mudou. Reabra a consulta.' };
             return { success: true, ...result };
         } catch (error) {
-            if (error.authRequired) state.bqReceitaService?.loginExpired(owner);
             return { success: false, message: ['RECEITA_SITUACAO', 'FLOW_VALIDATION'].includes(error.code) ? error.message : 'Não foi possível concluir a consulta. Confira a lista e o acesso à Receita.' };
         }
     };
@@ -72,7 +71,6 @@ function register() {
             if (update.type === 'stage' && job.status === 'running') { job.message = update.message; emit(); }
             if (update.type === 'result') finish('completed', `Consulta concluída. ${update.result.csvOutput ? 'O CSV adicional foi salvo junto do resultado. ' : ''}O arquivo original foi preservado.`, update.result);
             if (update.type === 'error') {
-                if (update.authRequired) state.bqReceitaService?.loginExpired(owner);
                 finish(job.status === 'cancelling' ? 'cancelled' : 'failed', update.message);
             }
         });

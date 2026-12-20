@@ -10,9 +10,8 @@ const PERSISTENT_CATALOGS = new Set(['naturezas']);
 const CATALOG_LIMITS = { uf: 100, cnaes: 10000, naturezas: 2000, cidade: 30000, bairro: 50000 };
 const FIELDS = { uf: ['estado'], cidade: ['cidade'], bairro: ['bairro'], cnaes: ['atividade_principal_cod', 'atividade_principal'], naturezas: ['natureza_juridica_cod', 'natureza_juridica'] };
 const SOURCES = ['neon', 'bq'];
-const BQ_OPTIONS_TABLE = '`mbtech-bronze.receita.empresas_opcoes`';
 // BigQuery errors whose message is already safe and actionable for the user.
-const BQ_VISIBLE_ERRORS = ['BQ_AUTH_REQUIRED', 'BQ_CREDENTIAL_INVALID', 'FLOW_VALIDATION'];
+const BQ_VISIBLE_ERRORS = ['BQ_CREDENTIAL_INVALID', 'FLOW_VALIDATION'];
 const normalize = value => String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
 function validateRequest(input) {
     if (!input || !Object.hasOwn(FIELDS, input.field)) throw new Error('Campo de opções Receita inválido.');
@@ -71,20 +70,6 @@ function buildOptionsQuery(metadata, input, { catalog = false } = {}) {
         where.push(`(${normalized(expression)} LIKE ${parameter} ESCAPE E'\\\\' OR ${normalized(label)} LIKE ${parameter} ESCAPE E'\\\\')`);
     }
     return { text: `SELECT ${exact ? '' : 'DISTINCT '}${value} AS value, ${label} AS label FROM public.empresas e WHERE ${where.join(' AND ')} ${exact ? '' : 'ORDER BY value, label '}LIMIT ${exact ? 1 : 51} OFFSET ${bind(request.offset)}::integer`, values };
-}
-// One small catalog read per field and scope; values only as named parameters.
-function buildBqOptionsQuery(scope) {
-    const text = (name, value) => ({ name, parameterType: { type: 'STRING' }, parameterValue: { value } });
-    const list = (name, values) => ({ name, parameterType: { type: 'ARRAY', arrayType: { type: 'STRING' } }, parameterValue: { arrayValues: values.map(value => ({ value })) } });
-    const fold = column => `TRANSLATE(UPPER(TRIM(COALESCE(${column}, ''))), 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ', 'AAAAAEEEEIIIIOOOOOUUUUC')`;
-    const params = [text('campo', scope.field)];
-    const where = ['campo = @campo', "TRIM(COALESCE(valor, '')) <> ''"];
-    if (scope.field === 'bairro') {
-        if (scope.uf.length) { where.push(`${fold('uf')} IN UNNEST(@uf)`); params.push(list('uf', scope.uf)); }
-        if (scope.cidade.length) { where.push(`${fold('cidade')} IN UNNEST(@cidade)`); params.push(list('cidade', scope.cidade)); }
-    }
-    const query = `SELECT TRIM(valor) AS value, COALESCE(NULLIF(TRIM(label), ''), TRIM(valor)) AS label, TRIM(COALESCE(uf, '')) AS uf FROM ${BQ_OPTIONS_TABLE} WHERE ${where.join(' AND ')} ORDER BY value LIMIT ${CATALOG_LIMITS[scope.field] + 1}`;
-    return { query, params };
 }
 function createReceitaOptions({ getConnection, poolFactory, cacheDirectory, queryBq, now = Date.now }) {
     let source, pool, metadata;
@@ -173,8 +158,8 @@ function createReceitaOptions({ getConnection, poolFactory, cacheDirectory, quer
         pending.set(key, promise);
         return page(await promise);
         async function readBq() {
-            const { query, params } = buildBqOptionsQuery(scope), rows = [];
-            await queryBq(client => client.queryPages({ query, params, pageSize: 50000, onPage: async page => {
+            const rows = [];
+            await queryBq(client => client.queryPages({ consulta: 'receita_opcoes', parametros: { campo: scope.field, uf: scope.uf, cidade: scope.cidade }, pageSize: 50000, onPage: async page => {
                 rows.push(...page);
                 if (rows.length > CATALOG_LIMITS[request.field]) throw new Error('Catálogo de opções acima do limite.');
             } }));
@@ -197,4 +182,4 @@ function createReceitaOptions({ getConnection, poolFactory, cacheDirectory, quer
     }
     return { load, close: async () => { if (pool) await pool.end(); } };
 }
-module.exports = { validateRequest, buildOptionsQuery, buildBqOptionsQuery, createReceitaOptions };
+module.exports = { validateRequest, buildOptionsQuery, createReceitaOptions };

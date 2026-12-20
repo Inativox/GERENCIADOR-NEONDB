@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { jsx, jsxs } from 'react/jsx-runtime';
-import type { BqAuthStatus, CustomLayout, Flow, FlowAPI, FlowBootstrap, FlowFormat, FlowJob, FlowOperation, JobStatus, Operation, ReceitaSource } from './flowTypes';
+import type { CustomLayout, Flow, FlowAPI, FlowBootstrap, FlowFormat, FlowJob, FlowOperation, JobStatus, Operation, ReceitaSource } from './flowTypes';
 import { LayoutEditor } from './LayoutEditor';
 import { ReceitaSelect } from './ReceitaSelect';
 import { FlowScene } from './FlowScene';
@@ -77,7 +77,7 @@ export function Fluxos() {
     const [pendingSelection, setPendingSelection] = useState<Flow | 'new' | null>(null);
     const [deleteRequested, setDeleteRequested] = useState(false);
     const [selectedJob, setSelectedJob] = useState('');
-    const [bqAuth, setBqAuth] = useState<BqAuthStatus>({ state: 'idle', message: '' });
+    const [ponteToken, setPonteToken] = useState('');
     const [layoutEditor, setLayoutEditor] = useState<{ format: FlowFormat | null; asCopy: boolean } | null>(null);
     const dirtyRef = useRef(false);
     const draftRef = useRef<Flow | null>(null);
@@ -110,7 +110,7 @@ export function Fluxos() {
         if (!result.success || !result.user) {
             userRef.current = ''; sessionRef.current += 1; dirtyRef.current = false; draftRef.current = null;
             setBootstrap(null); setFlows([]); setPresets([]); setJobs([]); setDraft(null);
-            setBqAuth({ state: 'idle', message: '' });
+            setPonteToken('');
             setLayoutEditor(null);
             throw new Error(result.message || 'Não foi possível carregar seus fluxos.');
         }
@@ -123,7 +123,6 @@ export function Fluxos() {
         }
         userRef.current = result.user.username;
         setBootstrap(result);
-        setBqAuth(result.access?.bqAuth || { state: 'idle', message: '' });
         setFlows(result.flows || []);
         setPresets(result.presets || []);
         setJobs((result.jobs || []).filter(job => job.owner === result.user!.username).slice(0, 200));
@@ -136,16 +135,14 @@ export function Fluxos() {
     useEffect(() => {
         let active = true;
         let unsubscribe = () => {};
-        let unsubscribeAuth = () => {};
         try {
             unsubscribe = api.onFlowUpdate(mergeJob);
-            unsubscribeAuth = api.onFlowBqAuthUpdate?.(update => { if (update.owner === userRef.current) setBqAuth(update); }) || (() => {});
             refresh().catch(reason => { if (active) setError(safeText(reason instanceof Error ? reason.message : 'Falha ao carregar fluxos.')); });
         } catch { setError('Esta versão do aplicativo ainda não disponibiliza os fluxos.'); }
         // A tab may stay mounted while the login changes. Revalidate the owner before showing stored data.
         const revalidate = () => { refresh().catch(() => {}); };
         window.addEventListener('focus', revalidate);
-        return () => { active = false; unsubscribe(); unsubscribeAuth(); window.removeEventListener('focus', revalidate); };
+        return () => { active = false; unsubscribe(); window.removeEventListener('focus', revalidate); };
     }, [api, refresh, mergeJob]);
 
     function edit(next: Flow) { setDraft(next); draftRef.current = next; setDirty(true); dirtyRef.current = true; setDeleteRequested(false); }
@@ -182,8 +179,6 @@ export function Fluxos() {
     const formats = bootstrap?.formats || [];
     const format = formats.find(item => item.id === draft?.output.formatId);
     const canConfigure = bootstrap?.user?.role?.toLowerCase() === 'admin' || isDavi;
-    const canRenewBq = ['gcloud', 'adc'].includes(bootstrap?.access?.bqLoginMode || 'gcloud');
-    const renewingBq = bqAuth.state === 'renewing';
     function savedLayout(layout: CustomLayout) {
         setBootstrap(previous => previous ? { ...previous, formats: [...(previous.formats || []).filter(item => item.id !== layout.id), layout] } : previous);
         if (draft) output({ formatId: layout.id });
@@ -196,16 +191,6 @@ export function Fluxos() {
         if (draft?.output.formatId === id) output({ formatId: 'padrao' });
         setLayoutEditor(null);
         setNotice('Layout excluído. O histórico das execuções foi preservado.');
-    }
-    async function renewBq() {
-        await perform('bq-login', async () => {
-            const session = sessionRef.current;
-            const result = await api.flowsRenewBq();
-            if (session !== sessionRef.current) return;
-            requireSuccess(result);
-            await refresh();
-            setNotice(result.message || 'Login Google renovado.');
-        });
     }
 
     async function save() {
@@ -257,7 +242,6 @@ export function Fluxos() {
         <header className="flows-heading"><div><h1>Gerar listas</h1><p>Salve a configuração por operação e acompanhe cada etapa da geração.</p></div><div className="flow-view-switch" aria-label="Visualização"><button disabled={!!layoutEditor} aria-pressed={pane === 'editor'} onClick={() => setPane('editor')}>Fluxos</button><button disabled={!!layoutEditor} aria-pressed={pane === 'history'} onClick={() => setPane('history')}>Histórico <span>{jobs.length}</span></button></div></header>
         {error && <p className="flow-error" role="alert">{error}</p>}
         {notice && <p className="flow-notice" role="status">{notice}</p>}
-        {bootstrap && bqAuth.state !== 'idle' && <div className={bqAuth.state === 'failed' ? 'flow-error' : 'flow-notice'} role={bqAuth.state === 'failed' ? 'alert' : 'status'}><p>{safeText(bqAuth.message)}</p>{bqAuth.state === 'ready' && <button disabled={!!busy} onClick={() => setPane('history')}>Ver histórico</button>}{bqAuth.state === 'failed' && canRenewBq && <button disabled={!!busy || !!activeJob} onClick={() => void renewBq()}>Renovar login Google</button>}</div>}
         {!bootstrap ? <div className="flow-empty">{error ? 'Reabra esta aba após configurar o acesso ao aplicativo.' : 'Carregando seus fluxos…'}<button disabled={!!busy} onClick={() => perform('refresh', refresh)}>Tentar novamente</button></div> : <>
         {(pane === 'editor' ? draft : job) && <FlowScene flow={pane === 'editor' ? draft || undefined : job?.flowSnapshot} job={pane === 'history' ? job : undefined} />}
         {pane === 'editor' ? <div className="flows-workspace">
@@ -271,7 +255,7 @@ export function Fluxos() {
                 <fieldset className="flow-form-fields" disabled={!!busy || draft.preset === true}>
                     <Section number="01" title="Nome e operação"><div className="flow-grid"><Field label="Nome do fluxo"><input value={draft.name} maxLength={100} placeholder="Ex.: C6 · comércio SP" onChange={event => edit({ ...draft, name: event.target.value })} /></Field><Field label="Operação"><select value={draft.operation} onChange={event => { const operation = event.target.value as Operation; const nextPipelines = operations.find(item => item.id === operation)?.pipelines || OPERATIONS.find(item => item.id === operation)?.pipelines || []; edit({ ...draft, operation, pipelines: nextPipelines, api: { enabled: operation === 'c6', keyMode: 'dupla', delayMs: 60000 } }); setPipelines(nextPipelines.join(', ')); }}>{operations.map(item => <option key={item.id} value={item.id}>{item.name || item.nome || item.label || item.id}</option>)}</select></Field></div></Section>
                     <Section number="02" title="Geração na Receita" description="A situação Ativa vem selecionada. Datas referem-se à abertura da empresa."><div className="flow-grid flow-grid--three">
-                        <Field label="Fonte da Receita" hint="BigQuery lê a base atualizada no Google. Neon mantém a leitura pelo banco da Receita."><select value={receitaSource} onChange={event => generation({ source: event.target.value as ReceitaSource })}><option value="bq">BigQuery</option><option value="neon">Neon</option></select></Field>
+                        <Field label="Fonte da Receita" hint="BigQuery lê a base atualizada pela Ponte de Dados do hub. Neon mantém a leitura pelo banco da Receita."><select value={receitaSource} onChange={event => generation({ source: event.target.value as ReceitaSource })}><option value="bq">BigQuery</option><option value="neon">Neon</option></select></Field>
                         <Field label="Limite de empresas" hint="Vazio = sem limite. Busca todas as empresas que atendem aos filtros."><input type="number" min={1} step={1} value={draft.generation.limit ?? ''} placeholder="Sem limite" onChange={event => generation({ limit: event.target.value === '' ? null : Number(event.target.value) })} /></Field>
                         <ReceitaSelect label="UFs" field="uf" values={draft.generation.uf} source={receitaSource} api={api} disabled={!!busy || !receitaReady} onChange={uf => generation({ uf, cidade: [], bairro: [] })} />
                         <ReceitaSelect label="Cidades" field="cidade" values={draft.generation.cidade} uf={draft.generation.uf} source={receitaSource} api={api} disabled={!!busy || !receitaReady} onChange={cidade => generation({ cidade, bairro: [] })} />
@@ -305,7 +289,7 @@ export function Fluxos() {
                 <footer className="flow-run-bar"><div>{!draft.preset && <button type="submit" className="flow-save" disabled={!!busy}>{busy === 'save' ? 'Salvando…' : 'Salvar fluxo'}</button>}<button type="button" className="flow-primary" disabled={!!busy || !draft.id || dirty || !!activeJob || !receitaReady} onClick={start}>{busy === 'start' ? 'Iniciando…' : 'Gerar lista'}</button></div><span>{activeJob ? 'Há uma execução em andamento.' : draft.preset && receitaReady ? 'Ao gerar, escolha a pasta onde salvar os arquivos.' : dirty || !draft.id ? 'Salve o fluxo para iniciar.' : !receitaReady ? (receitaSource === 'bq' ? 'Configure o acesso ao BigQuery em Acessos às fontes.' : 'Configure o banco da Receita no login.') : 'Cada execução preserva a revisão usada.'}</span>{!draft.preset && <button type="button" disabled={!!busy} className="flow-folder" title={folder} onClick={() => perform('folder', async () => { const result = await api.flowsSelectFolder(); if (result.cancelled) return; requireSuccess(result); if (result.path) setFolder(result.path); })}>{folder ? `Pasta: ${basename(folder)}` : 'Escolher pasta de saída'}</button>}</footer>
                 </form>}
             </div>}
-        </div> : <section className="flow-history" aria-label="Histórico de execuções"><div className="flow-history-heading"><h2>Execuções</h2><button disabled={!!busy} onClick={() => perform('refresh', refresh)}>Atualizar</button></div>{!jobs.length ? <div className="flow-empty"><strong>Nenhuma execução registrada</strong><p>Salve um fluxo e gere sua primeira lista.</p></div> : <><div className="flow-history-table"><table><thead><tr><th>Fluxo</th><th>Início</th><th>Situação</th><th>Etapa</th></tr></thead><tbody>{jobs.map(item => <tr key={item.id} className={job?.id === item.id ? 'flow-selected-row' : ''}><td><button aria-pressed={job?.id === item.id} onClick={() => setSelectedJob(item.id)}>{item.flowName}</button></td><td>{dateLabel(item.createdAt)}</td><td><span className={`flow-status flow-status--${item.status}`}>{STATUS[item.status] || item.status}</span></td><td>{STAGES[item.stage] || safeText(item.stage)}</td></tr>)}</tbody></table></div>{job && <div className="flow-job-detail"><div className="flow-job-heading"><div><h3>{job.flowName}</h3><p>{STATUS[job.status]} · {STAGES[job.stage] || safeText(job.stage)} · atualizado {dateLabel(job.updatedAt)}</p></div><div className="flow-actions">{job.status === 'running' && <button disabled={!!busy} onClick={() => perform('cancel', async () => { const result = await api.flowsCancel(job.id); requireSuccess(result); if (result.job) mergeJob(result.job); setNotice('Cancelamento solicitado. Aguarde a etapa parar.'); })}>Cancelar execução</button>}{!job.cacheDiscarded && ['failed', 'cancelled', 'interrupted'].includes(job.status) && <button className="flow-primary" disabled={!!busy || !!activeJob || renewingBq} onClick={() => perform('resume', async () => { const result = await api.flowsResume({ jobId: job.id, retryUncertainUpload: /não foi possível consultar os mailings recebidos/.test(job.error || '') && window.confirm('A Fastway não confirmou o último arquivo e não respondeu à consulta de mailings. Confira o painel. Se o mailing já apareceu, cancele; caso contrário, confirme para reenviar.') }); requireSuccess(result); if (result.job) mergeJob(result.job); })}>Retomar execução</button>}</div></div><FlowProgress job={job} /><div className="flow-job-counts">{[['generated', 'Gerados'], ['enriched', 'Enriquecidos'], ['cleaned', 'Após limpeza'], ['exported', 'Exportados']].map(([key, label]) => <div key={key}><span>{label}</span><strong>{job.counts?.[key] == null ? '—' : Number(job.counts[key]).toLocaleString('pt-BR')}</strong></div>)}</div><dl className="flow-other-counts">{Object.entries(job.counts || {}).filter(([key]) => !['generated', 'enriched', 'cleaned', 'exported'].includes(key)).map(([key, count]) => <div key={key}><dt>{COUNTS[key] || key}</dt><dd>{count == null ? 'Ainda não informado' : Number(count).toLocaleString('pt-BR')}</dd></div>)}</dl><p className="flow-hint">“—” significa etapa ainda não informada. Zero indica que a etapa contou nenhum registro.</p>{job.flowSnapshot && <p className="flow-hint">Configuração congelada: revisão {job.flowSnapshot.revision} · {OPERATIONS.find(item => item.id === job.flowSnapshot?.operation)?.name || 'Operação'} · raiz {job.flowSnapshot.cleaning?.rootSource || 'não informada'} · pipelines {job.flowSnapshot.pipelines?.join(', ') || 'nenhum'} · Fonte da Receita: {job.flowSnapshot.generation?.source === 'bq' ? 'BigQuery' : 'Neon'}</p>}{job.rootInfo && <RootInfo info={job.rootInfo} />}{job.error && <p className="flow-error" role="alert">{safeText(job.error)}</p>}{job.cacheDiscarded ? <p className="flow-hint">Cache apagado. Esta execução não pode ser retomada; os arquivos finais foram preservados.</p> : job.status !== 'running' && api.flowsDiscardCache && <button disabled={!!busy} onClick={() => { if (!window.confirm('Apagar o cache desta execução? Ela não poderá ser retomada. O histórico e os arquivos finais serão preservados.')) return; void perform('discard-cache', async () => { const result = await api.flowsDiscardCache!(job.id); requireSuccess(result); if (result.job) mergeJob(result.job); setNotice('Cache apagado. Histórico e arquivos finais preservados.'); }); }}>Apagar cache desta execução</button>}<h4>Arquivos</h4>{job.outputs?.length && ['completed', 'empty'].includes(job.status) ? <ul className="flow-outputs">{job.outputs.map(outputFile => <li key={outputFile.path}><div><strong>{basename(outputFile.path)}</strong><span>{outputFile.kind} · {outputFile.rows.toLocaleString('pt-BR')} linhas</span></div><button disabled={!!busy} onClick={() => perform('open', async () => { requireSuccess(await api.flowsOpenOutput({ jobId: job.id, path: outputFile.path })); })}>Abrir arquivo</button></li>)}</ul> : <p className="flow-hint">{job.status === 'empty' ? 'A execução terminou sem registros para exportar.' : 'Os arquivos finais aparecem após a conclusão.'}</p>}<h4>Atividade</h4><pre className="flow-logs" aria-label="Últimas mensagens da execução">{(job.logs || []).slice(-300).map(safeText).join('\n') || 'Aguardando mensagens da execução.'}</pre><p className="flow-hint">Últimas 300 mensagens. A retomada preserva os lotes e arquivos já confirmados desta execução.</p></div>}</>}</section>}
+        </div> : <section className="flow-history" aria-label="Histórico de execuções"><div className="flow-history-heading"><h2>Execuções</h2><button disabled={!!busy} onClick={() => perform('refresh', refresh)}>Atualizar</button></div>{!jobs.length ? <div className="flow-empty"><strong>Nenhuma execução registrada</strong><p>Salve um fluxo e gere sua primeira lista.</p></div> : <><div className="flow-history-table"><table><thead><tr><th>Fluxo</th><th>Início</th><th>Situação</th><th>Etapa</th></tr></thead><tbody>{jobs.map(item => <tr key={item.id} className={job?.id === item.id ? 'flow-selected-row' : ''}><td><button aria-pressed={job?.id === item.id} onClick={() => setSelectedJob(item.id)}>{item.flowName}</button></td><td>{dateLabel(item.createdAt)}</td><td><span className={`flow-status flow-status--${item.status}`}>{STATUS[item.status] || item.status}</span></td><td>{STAGES[item.stage] || safeText(item.stage)}</td></tr>)}</tbody></table></div>{job && <div className="flow-job-detail"><div className="flow-job-heading"><div><h3>{job.flowName}</h3><p>{STATUS[job.status]} · {STAGES[job.stage] || safeText(job.stage)} · atualizado {dateLabel(job.updatedAt)}</p></div><div className="flow-actions">{job.status === 'running' && <button disabled={!!busy} onClick={() => perform('cancel', async () => { const result = await api.flowsCancel(job.id); requireSuccess(result); if (result.job) mergeJob(result.job); setNotice('Cancelamento solicitado. Aguarde a etapa parar.'); })}>Cancelar execução</button>}{!job.cacheDiscarded && ['failed', 'cancelled', 'interrupted'].includes(job.status) && <button className="flow-primary" disabled={!!busy || !!activeJob} onClick={() => perform('resume', async () => { const result = await api.flowsResume({ jobId: job.id, retryUncertainUpload: /não foi possível consultar os mailings recebidos/.test(job.error || '') && window.confirm('A Fastway não confirmou o último arquivo e não respondeu à consulta de mailings. Confira o painel. Se o mailing já apareceu, cancele; caso contrário, confirme para reenviar.') }); requireSuccess(result); if (result.job) mergeJob(result.job); })}>Retomar execução</button>}</div></div><FlowProgress job={job} /><div className="flow-job-counts">{[['generated', 'Gerados'], ['enriched', 'Enriquecidos'], ['cleaned', 'Após limpeza'], ['exported', 'Exportados']].map(([key, label]) => <div key={key}><span>{label}</span><strong>{job.counts?.[key] == null ? '—' : Number(job.counts[key]).toLocaleString('pt-BR')}</strong></div>)}</div><dl className="flow-other-counts">{Object.entries(job.counts || {}).filter(([key]) => !['generated', 'enriched', 'cleaned', 'exported'].includes(key)).map(([key, count]) => <div key={key}><dt>{COUNTS[key] || key}</dt><dd>{count == null ? 'Ainda não informado' : Number(count).toLocaleString('pt-BR')}</dd></div>)}</dl><p className="flow-hint">“—” significa etapa ainda não informada. Zero indica que a etapa contou nenhum registro.</p>{job.flowSnapshot && <p className="flow-hint">Configuração congelada: revisão {job.flowSnapshot.revision} · {OPERATIONS.find(item => item.id === job.flowSnapshot?.operation)?.name || 'Operação'} · raiz {job.flowSnapshot.cleaning?.rootSource || 'não informada'} · pipelines {job.flowSnapshot.pipelines?.join(', ') || 'nenhum'} · Fonte da Receita: {job.flowSnapshot.generation?.source === 'bq' ? 'BigQuery' : 'Neon'}</p>}{job.rootInfo && <RootInfo info={job.rootInfo} />}{job.error && <p className="flow-error" role="alert">{safeText(job.error)}</p>}{job.cacheDiscarded ? <p className="flow-hint">Cache apagado. Esta execução não pode ser retomada; os arquivos finais foram preservados.</p> : job.status !== 'running' && api.flowsDiscardCache && <button disabled={!!busy} onClick={() => { if (!window.confirm('Apagar o cache desta execução? Ela não poderá ser retomada. O histórico e os arquivos finais serão preservados.')) return; void perform('discard-cache', async () => { const result = await api.flowsDiscardCache!(job.id); requireSuccess(result); if (result.job) mergeJob(result.job); setNotice('Cache apagado. Histórico e arquivos finais preservados.'); }); }}>Apagar cache desta execução</button>}<h4>Arquivos</h4>{job.outputs?.length && ['completed', 'empty'].includes(job.status) ? <ul className="flow-outputs">{job.outputs.map(outputFile => <li key={outputFile.path}><div><strong>{basename(outputFile.path)}</strong><span>{outputFile.kind} · {outputFile.rows.toLocaleString('pt-BR')} linhas</span></div><button disabled={!!busy} onClick={() => perform('open', async () => { requireSuccess(await api.flowsOpenOutput({ jobId: job.id, path: outputFile.path })); })}>Abrir arquivo</button></li>)}</ul> : <p className="flow-hint">{job.status === 'empty' ? 'A execução terminou sem registros para exportar.' : 'Os arquivos finais aparecem após a conclusão.'}</p>}<h4>Atividade</h4><pre className="flow-logs" aria-label="Últimas mensagens da execução">{(job.logs || []).slice(-300).map(safeText).join('\n') || 'Aguardando mensagens da execução.'}</pre><p className="flow-hint">Últimas 300 mensagens. A retomada preserva os lotes e arquivos já confirmados desta execução.</p></div>}</>}</section>}
         <details className="flow-storage">
             <summary>Armazenamento do processamento</summary>
             <p className="flow-hint">Cache: {bootstrap.cacheDirectory || 'Pasta padrão do aplicativo'}</p>
@@ -313,7 +297,7 @@ export function Fluxos() {
             <button disabled={!!busy || !api.flowsSelectCacheFolder} onClick={() => perform('cache-folder', async () => { const result = await api.flowsSelectCacheFolder!(); if (result.cancelled) return; requireSuccess(result); await refresh(); setNotice('Pasta alterada para novas execuções. As retomadas continuam na pasta original.'); })}>Escolher pasta do cache</button>
         </details>
         <details className="flow-access">
-            <summary>Acessos às fontes <span>Receita: {bootstrap.access?.receitaConfigured ? 'configurada' : 'pendente'} · BQ: {bootstrap.access?.bqConfigured ? 'configurado' : 'pendente'}</span></summary>
+            <summary>Acessos às fontes <span>Receita: {bootstrap.access?.receitaConfigured ? 'configurada' : 'pendente'} · Ponte de Dados: {bootstrap.access?.bqConfigured ? 'configurada' : 'pendente'}</span></summary>
             <p className="flow-hint">Os acessos ficam no armazenamento privado do aplicativo. Credenciais salvas não são exibidas.</p>
             {canConfigure ? <div className="flow-access-grid">
                 <div>
@@ -331,14 +315,14 @@ export function Fluxos() {
                     <p className="flow-hint">Para adicionar ou alterar os dois bancos, use “Salvar e testar” na tela de login.</p>
                 </div>
                 <div>
-                    <h3>BigQuery</h3>
-                    <p className="flow-hint">O token renova automaticamente. Se o login Google perder a validade, entre novamente pelo navegador.</p>
+                    <h3>Ponte de Dados (BigQuery)</h3>
+                    <p className="flow-hint">Blocklist, Receita e raiz do Bitrix vêm pelo hub, com a chave entregue pelo TI. Ela fica cifrada nesta conta do Windows e não é exibida. O hub atende de segunda a sexta, das 05h30 às 20h.</p>
+                    <p className="flow-hint">Status: {bootstrap.access?.bqConfigured ? 'chave cadastrada' : 'aguardando a chave'}.</p>
+                    <Field label="Chave da Ponte de Dados"><input type="password" autoComplete="off" spellCheck={false} value={ponteToken} onChange={event => setPonteToken(event.target.value)} placeholder="mbf_…" /></Field>
                     <div className="flow-actions">
-                        <button disabled={!!busy || renewingBq || !!activeJob} onClick={() => perform('bq-access', async () => { const result = await api.flowsConfigureBq(); requireSuccess(result); await refresh(); setNotice(result.message || 'Acesso BQ configurado.'); })}>Importar chave BQ</button>
-                        {canRenewBq && <button disabled={!!busy || renewingBq || !!activeJob} onClick={() => void renewBq()}>{renewingBq || busy === 'bq-login' ? 'Aguardando login…' : 'Renovar login Google'}</button>}
-                        <button disabled={!!busy || renewingBq || !bootstrap.access?.bqConfigured} onClick={() => perform('bq-test', async () => { const result = await api.flowsTestBq(); requireSuccess(result); setNotice(result.message || 'Acesso ao BigQuery verificado.'); })}>{busy === 'bq-test' ? 'Verificando…' : 'Testar BQ'}</button>
+                        <button disabled={!!busy || !!activeJob || !ponteToken.trim()} onClick={() => void perform('bq-access', async () => { const result = await api.flowsConfigureBq(ponteToken.trim()); requireSuccess(result); setPonteToken(''); await refresh(); setNotice(result.message || 'Chave da Ponte de Dados salva.'); })}>{busy === 'bq-access' ? 'Conferindo…' : 'Salvar chave'}</button>
+                        <button disabled={!!busy || !bootstrap.access?.bqConfigured} onClick={() => perform('bq-test', async () => { const result = await api.flowsTestBq(); requireSuccess(result); setNotice(result.message || 'Acesso à Ponte de Dados verificado.'); })}>{busy === 'bq-test' ? 'Verificando…' : 'Testar acesso'}</button>
                     </div>
-                    {canRenewBq ? <Check label="Abrir login Google automaticamente quando expirar" checked={bootstrap.access?.bqAutoLogin !== false} disabled={!!busy || renewingBq} onChange={enabled => { void perform('bq-auto-login', async () => { requireSuccess(await api.flowsBqAutoLogin(enabled)); await refresh(); }); }} /> : <p className="flow-hint">Este acesso usa uma credencial importada. Se ela for revogada, importe uma nova chave BQ.</p>}
                 </div>
             </div> : <p className="flow-hint">Peça a um administrador para configurar os acessos às fontes.</p>}
         </details>

@@ -15,9 +15,9 @@ const { logSystemAction } = require('../database/connection');
 const blocklistBq = require('../blocklistBq');
 
 const isAdmin = () => state.currentUser && state.currentUser.role === 'admin';
-const NO_ACCESS = 'Acesso negado ou acesso ao BigQuery não configurado (importe a credencial em Fluxos).';
+const NO_ACCESS = 'Acesso negado ou chave da Ponte de Dados não cadastrada (Fluxos, Acessos às fontes).';
 
-// Cliente do processo principal, o mesmo dos Fluxos; null se não houver acesso Google nesta máquina.
+// Cliente da Ponte de Dados, o mesmo dos Fluxos; null se a chave não estiver cadastrada nesta máquina.
 function bqClient() {
     const service = state.bqReceitaService;
     return service?.configured?.() ? service.client() : null;
@@ -25,11 +25,7 @@ function bqClient() {
 async function withBq(action) {
     const client = bqClient();
     if (!client) throw new Error(NO_ACCESS);
-    try { return await action(client); }
-    catch (error) {
-        if (error.code === 'BQ_AUTH_REQUIRED') state.bqReceitaService?.loginExpired?.(state.currentUser?.username);
-        throw error;
-    }
+    return action(client);
 }
 
 // #################################################################

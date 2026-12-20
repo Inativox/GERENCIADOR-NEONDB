@@ -41,7 +41,7 @@ function friendly(stage, error) {
         return cancelled;
     }
     // An expired Google login keeps its message and code so the user can renew it and resume.
-    if (['FLOW_VALIDATION', 'BQ_AUTH_REQUIRED', 'BQ_CREDENTIAL_INVALID'].includes(error.code)) return error;
+    if (['FLOW_VALIDATION', 'BQ_CREDENTIAL_INVALID'].includes(error.code)) return error;
     if (['ENOSPC', 'EDQUOT', 'FLOW_DISK_FULL'].includes(error.code)) {
         return Object.assign(new Error('Não há espaço disponível para continuar. Libere espaço no disco do cache ou da saída e retome do último lote confirmado.'), { code: 'FLOW_DISK_FULL' });
     }
@@ -191,8 +191,8 @@ async function runFlow({ flow, user, jobDir, connections = {}, rootFile, signal,
     }
     let blocklistBqClient;
     function blocklistClient() {
-        if (!connections.bq) throw validation('Configure o acesso ao BigQuery para usar a blocklist.');
-        return (blocklistBqClient ||= require('./bq').createBqClient(connections.bq));
+        if (!connections.bq?.token) throw validation('Cadastre a chave da Ponte de Dados para usar a blocklist.');
+        return (blocklistBqClient ||= require('./ponte').createPonteClient(connections.bq));
     }
     function update(data = {}) {
         // Notifications are advisory: an observer must never roll back a confirmed file.
@@ -325,7 +325,7 @@ async function runFlow({ flow, user, jobDir, connections = {}, rootFile, signal,
             // Only an explicit 'bq' reads BigQuery: snapshots saved before the switch existed resume on Neon.
             const fromBq = flow.generation?.source === 'bq';
             const iterate = fromBq
-                ? providers.iterateReceitaBq || (args => require('./receitaBq').iterateReceitaBq({ ...args, bq: require('./bq').createBqClient(connections.bq || {}) }))
+                ? providers.iterateReceitaBq || (args => require('./receitaBq').iterateReceitaBq({ ...args, bq: require('./ponte').createPonteClient(connections.bq || {}) }))
                 : providers.iterateReceita || require('./receita').iterateReceitaFast;
             const pool = fromBq || (providers.iterateReceita && !connections.receita) ? undefined : await poolFor('receita');
             await jsonlStage(stage, async (emit, cache) => {

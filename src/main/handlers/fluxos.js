@@ -1,4 +1,4 @@
-const { ipcMain, app, dialog, shell } = require('electron');
+const { ipcMain, app, dialog, shell, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const ExcelJS = require('exceljs');
@@ -7,8 +7,9 @@ const { Pool } = require('pg');
 const Store = require('electron-store');
 const state = require('../state');
 const { createFlowManager } = require('../flows/manager');
-const { createBqClient, restoreCnpj, existingCredentials } = require('../flows/bq');
-const { createBqLogin, loginModeFor, gcloudCommand } = require('../flows/bqAuth');
+const { restoreCnpj } = require('../flows/bq');
+const { createPonteClient } = require('../flows/ponte');
+const { createPonteAcesso } = require('../ponteAcesso');
 const { defaults, OPERATIONS, MAX_ROWS } = require('../flows/config');
 const { listFormats } = require('../flows/formats');
 const { listLayoutFields } = require('../flows/layouts');
@@ -52,47 +53,16 @@ function register() {
     const cacheDirectories = () => [...new Set([cacheDirectory(), ...(Array.isArray(store.get('flow_cache_directories')) ? store.get('flow_cache_directories') : [])])].filter(directory => typeof directory === 'string' && path.isAbsolute(directory));
     const config = () => ({ receita: store.get('receita_connection_string') || process.env.RECEITA_DATABASE_URL, enrichment: state.pool?.options?.connectionString || store.get('db_connection_string') || process.env.DATABASE_URL });
     const receitaOptions = createReceitaOptions({ getConnection: () => config().receita, cacheDirectory: path.join(app.getPath('userData'), 'receita-options'), poolFactory: connection => new Pool(readOnlyPoolOptions(connection, { max: 1, timeout: 180000, connectionTimeout: 10000 })),
-        // BigQuery options go through the shared client, so an expired login can start the renewal.
+        // As opções da Receita no BigQuery vêm pela Ponte de Dados, com a chave desta máquina.
         queryBq: action => queryBq(action) });
-    const bq = () => createBqClient({ keyFile: store.get('flow_bq_key_file'), project: process.env.BQ_PROJECT || 'mbtech-bronze' });
-    const login = createBqLogin({
-        getMode: () => loginModeFor(store.get('flow_bq_key_file')),
-        validate: () => bq().test(),
-        onUpdate(update) {
-            if (state.currentUser?.username === update.owner && state.mainWindow && !state.mainWindow.isDestroyed?.()) state.mainWindow.webContents.send('flow-bq-auth-update', update);
-        },
-    });
-    const renewAutomatically = owner => {
-        // The job keeps its checkpoint. Login is independent of processing and never retries a failed export.
-        if (store.get('flow_bq_auto_login') !== false && owner === state.currentUser?.username && state.currentUser?.role === 'admin') void login.renew(owner, { automatic: true }).catch(() => {});
-    };
-    const queryBq = async (action, signal) => {
-        const owner = state.currentUser?.username;
-        try { return await action(bq()); }
-        catch (error) {
-            if (error.code === 'BQ_AUTH_REQUIRED' && !signal?.aborted) renewAutomatically(owner);
-            throw error;
-        }
-    };
-    const bqAvailable = () => {
-        let configured = false;
-        try { configured = Boolean(existingCredentials(store.get('flow_bq_key_file'))); } catch { /* UI offers import/test. */ }
-        return configured || (process.platform === 'win32' ? Boolean(gcloudCommand()) : true);
-    };
-    // Situação Receita uses the same Google access; its list runs in a worker with its own client.
-    state.bqReceitaService = {
-        configured: bqAvailable,
-        client: bq,
-        access: () => ({ keyFile: store.get('flow_bq_key_file') || null, project: process.env.BQ_PROJECT || 'mbtech-bronze' }),
-        loginExpired: renewAutomatically,
-    };
-    // Shared Google access for both generated flows and Local Cleaning.
-    state.bqRootService = {
-        async loadRoot(pipelines, options = {}) {
-            if (login.isBusy()) throw new Error('Conclua o login Google antes de carregar a raiz BQ.');
-            return queryBq(client => client.loadRoot(pipelines, options), options.signal);
-        },
-    };
+    // Desde a 1.8.34 o BigQuery é lido só pela Ponte de Dados do hub, com a chave cifrada desta máquina.
+    const ponte = createPonteAcesso({ store, safeStorage, privateDirectory: path.join(app.getPath('userData'), 'private') });
+    const bq = () => createPonteClient({ token: ponte.token() });
+    const queryBq = action => action(bq());
+    const bqAvailable = () => ponte.configured();
+    // Situação Receita, blocklist e Limpeza Local usam o mesmo acesso; os workers recebem a chave do processo principal.
+    state.bqReceitaService = { configured: bqAvailable, client: bq, access: () => ({ token: ponte.token() }) };
+    state.bqRootService = { loadRoot: (pipelines, options = {}) => bq().loadRoot(pipelines, options) };
     const manager = createFlowManager({
         baseDirectory: path.join(app.getPath('userData'), 'flows'), getUser: () => state.currentUser,
         resolveFastwayCredentials: () => privateConfig.getFastwayCredentials(),
@@ -104,9 +74,9 @@ function register() {
             if (!fromBq && !connections.receita) throw new Error('Configure a base da Receita na tela de login.');
             if ((flow.enrichment.enabled || (flow.cleaning.enabled && flow.cleaning.invalidPhones)) && !connections.enrichment) throw new Error('Configure o banco do Gerenciador para enriquecimento e filtros de telefone.');
             // The blocklist lives in BigQuery (1.8.26+), even when the list is generated from Neon.
-            if (flow.cleaning.blocklist && !bqAvailable()) throw new Error('Configure o acesso ao BigQuery para usar a blocklist.');
-            // The worker builds its own BigQuery client from this local credential path.
-            const access = { keyFile: store.get('flow_bq_key_file') || null, project: process.env.BQ_PROJECT || 'mbtech-bronze' };
+            if ((flow.cleaning.blocklist || fromBq) && !bqAvailable()) throw new Error('Cadastre a chave da Ponte de Dados em Fluxos, Acessos às fontes.');
+            // O worker monta o próprio cliente da Ponte com esta chave.
+            const access = { token: ponte.token() };
             if (!fromBq) return { ...connections, bq: access };
             return { enrichment: connections.enrichment, bq: access };
         },
@@ -149,17 +119,15 @@ function register() {
             if (!state.currentUser || state.currentUser.role !== 'admin' || event.sender !== state.mainWindow?.webContents) throw new Error('Acesso negado. Entre com um perfil autorizado nesta janela.');
             return { success: true, ...await action(argument) };
         } catch (error) {
-            const bqError = ['BQ_AUTH_REQUIRED', 'BQ_CREDENTIAL_INVALID', 'BQ_FORBIDDEN'].includes(error.code);
+            const bqError = ['BQ_CREDENTIAL_INVALID', 'BQ_FORBIDDEN'].includes(error.code);
             const validationError = error.code === 'FLOW_VALIDATION';
             return { success: false, message: error.code && !bqError && !validationError ? 'Não foi possível concluir. Verifique os arquivos e a configuração de acesso.' : error.message, ...(bqError ? { code: error.code } : {}) };
         }
     };
     ipcMain.handle('flows-bootstrap', protect(() => {
         const bqConfigured = bqAvailable();
-        let bqLoginMode = 'unavailable';
-        try { bqLoginMode = loginModeFor(store.get('flow_bq_key_file')); } catch { /* Invalid private file offers import instead. */ }
         const bootstrap = manager.bootstrap();
-        return { ...bootstrap, defaults: defaults(), operations: OPERATIONS, formats: bootstrap.formats || listFormats(), layoutFields: listLayoutFields(), access: { neonConfigured: Boolean(config().enrichment), receitaConfigured: Boolean(config().receita), fastwayConfigured: privateConfig.fastwayStatus(), apiConfigured: Boolean(require('../keyfile').getApiCredentials()?.c6?.clientId && require('../keyfile').getApiCredentials()?.im?.clientId), bqConfigured, bqLoginMode, bqAutoLogin: store.get('flow_bq_auto_login') !== false, bqAuth: login.status(state.currentUser.username) }, limits: { maxRows: MAX_ROWS } };
+        return { ...bootstrap, defaults: defaults(), operations: OPERATIONS, formats: bootstrap.formats || listFormats(), layoutFields: listLayoutFields(), access: { neonConfigured: Boolean(config().enrichment), receitaConfigured: Boolean(config().receita), fastwayConfigured: privateConfig.fastwayStatus(), apiConfigured: Boolean(require('../keyfile').getApiCredentials()?.c6?.clientId && require('../keyfile').getApiCredentials()?.im?.clientId), bqConfigured }, limits: { maxRows: MAX_ROWS } };
     }));
     ipcMain.handle('flows-save-layout', protect(input => ({ layout: manager.saveLayout(input) })));
     ipcMain.handle('flows-configure-fastway', protect(input => { privateConfig.saveFastway(input); return { message: 'Credenciais Fastway salvas no armazenamento privado.' }; }));
@@ -180,12 +148,11 @@ function register() {
         return { path: result.filePaths[0] };
     }));
     ipcMain.handle('flows-start', protect(input => {
-        if (login.isBusy()) throw new Error('Conclua o login Google antes de iniciar uma nova execução.');
         if (require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza local terminar antes de iniciar um fluxo.');
         if (selectedDirectories.get(state.currentUser.username) !== input?.outputDirectory) throw new Error('Selecione a pasta de saída pelo aplicativo.');
         return { job: manager.start(input) };
     }));
-    ipcMain.handle('flows-resume', protect(input => { if (login.isBusy()) throw new Error('Conclua o login Google antes de retomar a execução.'); if (require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza local terminar.'); const payload = typeof input === 'string' ? { jobId: input } : input; return { job: manager.resume(payload?.jobId, { retryUncertainUpload: payload?.retryUncertainUpload === true }) }; }));
+    ipcMain.handle('flows-resume', protect(input => { if (require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza local terminar.'); const payload = typeof input === 'string' ? { jobId: input } : input; return { job: manager.resume(payload?.jobId, { retryUncertainUpload: payload?.retryUncertainUpload === true }) }; }));
     ipcMain.handle('flows-cancel', protect(id => { manager.cancel(id); return {}; }));
     ipcMain.handle('flows-discard-cache', protect(async id => ({ job: await manager.discardCache(id) })));
     ipcMain.handle('flows-select-cache-folder', protect(async () => {
@@ -212,31 +179,16 @@ function register() {
         }
         finally { await pool.end(); }
     }));
-    ipcMain.handle('flows-configure-bq', protect(async () => {
-        if (manager.isBusy() || login.isBusy() || require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza ou o fluxo e conclua o login Google antes de mudar o acesso.');
-        const result = await dialog.showOpenDialog(state.mainWindow, { title: 'Importar credencial BQ privada desta máquina', properties: ['openFile'], filters: [{ name: 'Credencial Google', extensions: ['json'] }] });
-        if (result.canceled || !result.filePaths.length) return { cancelled: true };
-        const file = result.filePaths[0];
-        if (fs.statSync(file).size > 100000) throw new Error('Arquivo de credencial inválido.');
-        try { existingCredentials(file); } catch { throw new Error('Use uma credencial Google válida, fora do instalador.'); }
-        await createBqClient({ keyFile: file }).test();
-        const directory = path.join(app.getPath('userData'), 'private'); await fs.promises.mkdir(directory, { recursive: true });
-        const destination = path.join(directory, 'flow-bq-access.json');
-        await fs.promises.copyFile(file, destination + '.tmp'); await fs.promises.rename(destination + '.tmp', destination);
-        store.set('flow_bq_key_file', destination);
-        return { message: 'Credencial BQ importada e validada nesta máquina.' };
+    // A chave é colada na tela, conferida no hub e guardada cifrada; a tela nunca a recebe de volta.
+    ipcMain.handle('flows-configure-bq', protect(async input => {
+        if (manager.isBusy() || require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza ou o fluxo antes de mudar o acesso.');
+        const token = ponte.validate(input?.token);
+        await createPonteClient({ token }).test();
+        ponte.save(token);
+        return { message: 'Chave da Ponte de Dados conferida e salva nesta máquina.' };
     }));
     ipcMain.handle('flows-test-bq', protect(() => queryBq(client => client.test())));
-    ipcMain.handle('flows-renew-bq', protect(() => {
-        if (manager.isBusy() || require('./limpeza').isCleaning()) throw new Error('Aguarde a limpeza ou o fluxo antes de renovar o login Google manualmente.');
-        return login.renew(state.currentUser.username);
-    }));
-    ipcMain.handle('flows-bq-auto-login', protect(input => {
-        if (typeof input?.enabled !== 'boolean') throw new Error('Informe se a renovação automática deve ficar ativa.');
-        store.set('flow_bq_auto_login', input.enabled);
-        return { enabled: input.enabled };
-    }));
-    ipcMain.on('logout', () => { manager.cancelActive(); login.cancel(); });
-    app.on('before-quit', () => { manager.cancelActive(); login.cancel(); void receitaOptions.close().catch(() => {}); });
+    ipcMain.on('logout', () => { manager.cancelActive(); });
+    app.on('before-quit', () => { manager.cancelActive(); void receitaOptions.close().catch(() => {}); });
 }
 module.exports = { register, readRootFile };

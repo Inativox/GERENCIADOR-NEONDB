@@ -108,14 +108,15 @@ async function* iterateReceitaBq({ bq, filters = {}, batchSize = 50000, savedCou
     const selected = normalizeFilters(filters);
     if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > MAX_BATCH_SIZE) fail('Lote Receita inválido.');
     if (!bq || typeof bq.queryPages !== 'function') fail('Configure o acesso ao BigQuery antes de gerar a base Receita.');
-    const { query, params } = queryFor(selected, totalFor(selected, savedCount), fields);
+    if (fields != null) selectedFields(fields);
+    const total = totalFor(selected, savedCount);
     checkCancelled(signal);
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     const queue = pageQueue();
     const running = Promise.resolve()
-        .then(() => bq.queryPages({ query, params, signal: controller.signal, pageSize: PAGE_SIZE, onPage: queue.onPage, maxBytesBilled: MAX_BYTES_BILLED, jobTimeoutMs: JOB_TIMEOUT_MS, waitMs: WAIT_MS, parallel }))
+        .then(() => bq.queryPages({ consulta: 'receita_empresas', parametros: { filtros: selected, campos: fields ?? null, total }, signal: controller.signal, pageSize: PAGE_SIZE, onPage: queue.onPage, waitMs: WAIT_MS, parallel }))
         .then(() => queue.finish(), error => queue.finish(error));
     const abortWake = () => queue.finish();
     signal?.addEventListener('abort', abortWake, { once: true });
@@ -140,7 +141,7 @@ async function* iterateReceitaBq({ bq, filters = {}, batchSize = 50000, savedCou
     } catch (value) {
         checkCancelled(signal);
         // Access errors keep their message; an expired login keeps its code so the app can renew it.
-        if (['FLOW_VALIDATION', 'BQ_AUTH_REQUIRED', 'BQ_CREDENTIAL_INVALID'].includes(value.code)) throw value;
+        if (['FLOW_VALIDATION', 'BQ_CREDENTIAL_INVALID'].includes(value.code)) throw value;
         if (value.code === 'BQ_BYTES_LIMIT') fail(BYTES_LIMIT_ERROR);
         fail(READ_ERROR);
     } finally {

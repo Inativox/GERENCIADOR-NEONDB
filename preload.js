@@ -102,11 +102,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     flowsResume: (input) => ipcRenderer.invoke('flows-resume', input),
     flowsOpenOutput: (input) => ipcRenderer.invoke('flows-open-output', input),
     flowsConfigureReceita: (input) => ipcRenderer.invoke('flows-configure-receita', input),
-    flowsConfigureBq: () => ipcRenderer.invoke('flows-configure-bq'),
+    flowsConfigureBq: (token) => ipcRenderer.invoke('flows-configure-bq', { token }),
     flowsTestBq: () => ipcRenderer.invoke('flows-test-bq'),
-    flowsRenewBq: () => ipcRenderer.invoke('flows-renew-bq'),
-    flowsBqAutoLogin: (enabled) => ipcRenderer.invoke('flows-bq-auto-login', { enabled }),
-    onFlowBqAuthUpdate: (callback) => subscribe('flow-bq-auth-update', callback),
     onFlowUpdate: (callback) => subscribe('flow-update', callback),
     selectFile: (options) => ipcRenderer.invoke("select-file", options),
     showSaveDialog: (options) => ipcRenderer.invoke("show-save-dialog", options), // NOVO
